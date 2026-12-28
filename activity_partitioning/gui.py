@@ -28,14 +28,14 @@ from matplotlib.figure import Figure
 
 from . import __version__, theme
 from .core import (
-    PlanError, PlanResult, Request, Stock, max_runs, required_activity, solve_plan,
+    MAX_RUNS, PlanError, PlanResult, Request, Stock, max_runs, required_activity, solve_plan,
     time_to_activity,
 )
 from .chain_report import portion_daughter_table
 from .chains import ChainError, DecayChain, portion_daughters
 from .gui_chains import ChainPanel
 from .gui_nuclides import NuclideDialog
-from .gui_widgets import NuclidePicker
+from .gui_widgets import NuclidePicker, csv_unit, number_text, read_count, timepoint_text
 from .migration import migration_message
 from .nuclides import (
     NuclideDB, NuclideDBError, configured_database_path, open_nucdb, set_database_path,
@@ -44,7 +44,7 @@ from .plotting import light_colors, plot_plan
 from .report import stock_lines, table_headers, summary_lines, table_rows, write_csv
 from .schedule import display_format, format_timepoint, parse_datetime, parse_timepoint, regular_times
 from .units import (
-    ACTIVITY_UNITS, UnitError, fmt_number, format_activity, format_duration, format_mass,
+    UnitError, fmt_number, format_activity, format_duration, format_mass,
     format_molar_mass, parse_activity, parse_duration, parse_molar_mass, parse_number,
     parse_quantity, parse_specific_activity, parse_volume, unit_label,
 )
@@ -63,6 +63,9 @@ VOLUME_CHOICES = ["µL", "mL", "L"]
 SPEC_CHOICES = ["GBq/mmol", "TBq/mmol", "MBq/mmol", "Ci/mmol", "mCi/mmol", "Bq/mol",
                 "GBq/mg", "MBq/mg", "MBq/µg", "Ci/g", "mCi/mg"]
 DISPLAY_UNITS = ["Bq*", "Ci*", "Bq", "kBq", "MBq", "GBq", "µCi", "mCi", "Ci"]
+
+#: Höchstzahl der Zeitpunkte, die „Serie hinzufügen“ auf einmal erzeugt.
+SERIES_MAX = 500
 
 #: Auswahl "Töchter je Portion" -> Anfangszustand (None = nicht ausweisen).
 DAUGHTER_STATES = {
@@ -132,6 +135,7 @@ KURZANLEITUNG                                      (F1 öffnet dieses Fenster)
     • Zeitspannen nach dem Referenzzeitpunkt:  0   14 d   6 h   1 d 12 h   2 w
     • Datumsangaben:  24.11.2026   24.11.2026 09:30   2026-11-24 09:30
   Datumsangaben benötigen einen Referenzzeitpunkt.
+  Zahlen: Dezimalkomma oder -punkt; keine Tausendertrennzeichen.
 
 5 · Entnahmeplan
   Jede Zeile ist eine Entnahme, entweder mit fester Aktivität oder als
@@ -277,9 +281,23 @@ class App(tk.Tk):
         self.geometry("1340x840")
         self.minsize(1100, 700)
         self.quiet = quiet
-        self.db = database if database is not None else self._open_database()
-        migrated = migration_message(self.db) if database is None else None
+        try:
+            self.db = database if database is not None else self._open_database()
+        except BaseException:
+            self.destroy()                   # kein leeres Fenster neben der Fehlermeldung
+            raise
+        migrated = None
+        if database is None:
+            try:
+                migrated = migration_message(self.db)
+            except NuclideDBError as exc:
+                # Die alte Datei ist nicht lesbar: melden, aber trotzdem starten.
+                migrated = tr("Die frühere eigene Nukliddatenbank konnte nicht übernommen "
+                              "werden: {error}", error=exc)
         self.result: PlanResult | None = None
+        self.result_kind: str | None = None  # Aufgabe des Ergebnisses ("runs" = Reichweite)
+        self.result_molar_note = ""          # Herkunft der Molmasse des Ergebnisses
+        self.runs_units: tuple[str, str] | None = None   # Einheiten Bedarf/Reserve der Reichweite
         self.plan_rows: list[dict] = []      # Zeilen des Entnahmeplans (als Text)
 
         self.theme_mode = theme.saved_mode()
@@ -520,7 +538,9 @@ class App(tk.Tk):
         if not has_chain:
             self.v_daughters.set(daughter_choices()[0])
         try:
-            stock = self.read_stock()
+            # Vorschau bei jedem Tastendruck: das Nuklidfeld dabei nicht umschreiben.
+            self.nuclide_picker.update_mark()
+            stock = self.read_stock(commit=False)
         except (UnitError, PlanError, KeyError) as exc:
             self.v_stock_info.set(f"⚠ {_message(exc)}")
             self.l_stock_info.configure(style="Warn.TLabel")
@@ -602,7 +622,7 @@ class App(tk.Tk):
         ttk.Label(series, text=tr("Intervall")).grid(row=0, column=2, sticky="w")
         ttk.Entry(series, textvariable=self.v_ser_interval, width=7).grid(row=0, column=3, padx=4)
         ttk.Label(series, text=tr("Anzahl")).grid(row=0, column=4, sticky="w")
-        ttk.Spinbox(series, textvariable=self.v_ser_count, from_=1, to=500, width=4).grid(
+        ttk.Spinbox(series, textvariable=self.v_ser_count, from_=1, to=SERIES_MAX, width=4).grid(
             row=0, column=5, padx=4)
         ttk.Button(series, text=tr("Hinzufügen"), command=self.plan_add_series).grid(row=0, column=6)
 
@@ -659,7 +679,7 @@ class App(tk.Tk):
         ttk.Label(tab, text=tr("mehrere Werte mit Semikolon: 100; 50 → abwechselnd"),
                   style="Muted.TLabel").grid(row=2, column=1, columnspan=2, sticky="w", padx=4)
         row(3, tr("Erster Durchlauf"), self.v_run_start, hint=tr("Zeitspanne oder Datum"))
-        row(4, "Intervall", self.v_run_interval, hint="z. B. 7 d, 12 h")
+        row(4, tr("Intervall"), self.v_run_interval, hint=tr("z. B. 7 d, 12 h"))
         row(5, tr("Höchstens"), self.v_run_max, hint=tr("Durchläufe (optional)"))
         row(6, tr("Reserve am Ende"), self.v_run_reserve, unit_var=self.v_run_reserve_unit)
         ttk.Button(tab, text=tr("▶  Reichweite berechnen"), command=self.compute_runs).grid(
@@ -801,21 +821,23 @@ class App(tk.Tk):
         text = self.v_reference.get().strip()
         return parse_datetime(text) if text else None
 
-    def read_stock(self) -> Stock:
-        """Baut die Stammlösung aus den Eingabefeldern.
+    def read_stock_details(self, commit: bool = True) -> tuple[dict, str]:
+        """Liest alle Angaben der Stammlösung außer der Menge.
+
+        Args:
+            commit: Den Nuklidnamen dabei übernehmen (kanonisch ins Feld
+                schreiben).  Die Vorschau beim Tippen übernimmt ihn nicht.
+
+        Returns:
+            Die Schlüsselwörter für :class:`~activity_partitioning.core.Stock`
+            (ohne ``activity``) und die Herkunft der Molmasse.
 
         Raises:
             UnitError, PlanError, KeyError: bei fehlenden oder ungültigen Eingaben.
         """
-        nuclide = self.db.get(self.nuclide_picker.require())
-        if not self.v_amount.get().strip():
-            raise UnitError(tr("Bitte die Menge der Stammlösung angeben."))
-        molar_mass, _origin = self.read_molar_mass()
-        unit = self.v_amount_unit.get()
-        per = self.v_amount_per.get()
-        if per != tr(PER_CHOICES[0]):
-            unit += "/" + per.split()[1]
-        quantity = parse_quantity(f"{self.v_amount.get()} {unit}")
+        name = self.nuclide_picker.require() if commit else self.nuclide_picker.lookup()
+        nuclide = self.db.get(name)
+        molar_mass, origin = self.read_molar_mass()
         volume = None
         if self.v_volume.get().strip():
             volume = parse_volume(f"{self.v_volume.get()} {self.v_volume_unit.get()}")
@@ -825,8 +847,39 @@ class App(tk.Tk):
                 raise UnitError(tr("Bei geträgertem Material bitte die spezifische Aktivität angeben."))
             spec = parse_specific_activity(f"{self.v_spec.get()} {self.v_spec_unit.get()}",
                                            molar_mass)
-        return Stock.from_quantity(nuclide, quantity, volume, spec, self.read_reference(),
-                                   molar_mass)
+        details = dict(nuclide=nuclide, volume=volume, specific_activity=spec,
+                       reference=self.read_reference(), molar_mass=molar_mass)
+        return details, origin
+
+    def read_stock_with_origin(self, commit: bool = True) -> tuple[Stock, str]:
+        """Baut die Stammlösung aus den Eingabefeldern; dazu die Herkunft der Molmasse.
+
+        Raises:
+            UnitError, PlanError, KeyError: bei fehlenden oder ungültigen Eingaben.
+        """
+        details, origin = self.read_stock_details(commit)
+        if not self.v_amount.get().strip():
+            raise UnitError(tr("Bitte die Menge der Stammlösung angeben."))
+        unit = self.v_amount_unit.get()
+        per = self.v_amount_per.get()
+        if per != tr(PER_CHOICES[0]):
+            unit += "/" + per.split()[1]
+        quantity = parse_quantity(f"{self.v_amount.get()} {unit}")
+        stock = Stock.from_quantity(details["nuclide"], quantity, details["volume"],
+                                    details["specific_activity"], details["reference"],
+                                    details["molar_mass"])
+        return stock, origin
+
+    def read_stock(self, commit: bool = True) -> Stock:
+        """Baut die Stammlösung aus den Eingabefeldern.
+
+        Args:
+            commit: siehe :meth:`read_stock_details`.
+
+        Raises:
+            UnitError, PlanError, KeyError: bei fehlenden oder ungültigen Eingaben.
+        """
+        return self.read_stock_with_origin(commit)[0]
 
     @staticmethod
     def _read_activity(value: str, unit: str) -> float:
@@ -854,10 +907,15 @@ class App(tk.Tk):
     def _row_from_inputs(self, time_text: str | None = None) -> dict:
         """Liest die Eingabezeile "Entnahme" und prüft sie sofort auf Lesbarkeit."""
         kind = kind_key(self.v_row_kind.get())
+        value = self.v_row_value.get().strip()
+        if not value:
+            if kind == KIND_FIXED:
+                raise UnitError(tr("Bitte die Aktivität der festen Entnahme angeben."))
+            value = "1"                              # Anteil ohne Angabe: Gewicht 1
         row = {
             "time": (time_text if time_text is not None else self.v_row_time.get()).strip(),
             "kind": kind,
-            "value": self.v_row_value.get().strip() or "1",
+            "value": value,
             "unit": self.v_row_unit.get() if kind == KIND_FIXED else "",
             "label": self.v_row_label.get().strip(),
         }
@@ -930,16 +988,13 @@ class App(tk.Tk):
         try:
             reference = self.read_reference()
             start = parse_timepoint(self.v_ser_start.get(), reference)
-            count = int(parse_number(self.v_ser_count.get()))
+            count = read_count(self.v_ser_count.get(), tr("Anzahl"), SERIES_MAX)
             interval = parse_duration(self.v_ser_interval.get()) if count > 1 else 0.0
             times = regular_times(start, interval, count)
-            rows = []
-            for t in times:
-                # Mit Referenzdatum als Datum speichern, sonst als Zeitspanne.
-                text = format_timepoint(t, reference) if reference else (
-                    "0" if t == 0 else f"{fmt_number(t / 86400.0, 8).replace(',', '.')} d")
-                rows.append(self._row_from_inputs(text))
-        except (UnitError, PlanError, ValueError) as exc:
+            # Mit Referenzdatum als Datum (sekundengenau), sonst als Zeitspanne –
+            # jeweils so, dass der Text genau den berechneten Zeitpunkt ergibt.
+            rows = [self._row_from_inputs(timepoint_text(t, reference)) for t in times]
+        except (UnitError, PlanError) as exc:
             return self.error(exc)
         self.plan_rows.extend(rows)
         self._refresh_plan_view()
@@ -952,70 +1007,100 @@ class App(tk.Tk):
     def compute_plan(self) -> None:
         """Berechnet den Entnahmeplan (feste Entnahmen + Anteile)."""
         try:
-            stock = self.read_stock()
+            stock, origin = self.read_stock_with_origin()
             requests = self.read_requests(stock.reference)
             reserve = self._read_activity(self.v_reserve.get(), self.v_reserve_unit.get())
             result = solve_plan(stock, requests, reserve)
         except (UnitError, PlanError, KeyError) as exc:
             return self.error(exc)
-        self.show_result(result)
+        self.show_result(result, molar_note=origin, kind="plan")
 
     def compute_required(self) -> None:
-        """Rechnet rückwärts: Welche Aktivität wird zum Referenzzeitpunkt gebraucht?"""
+        """Rechnet rückwärts: Welche Aktivität wird zum Referenzzeitpunkt gebraucht?
+
+        Alle Angaben der Stammlösung außer der Menge gelten weiter (Volumen,
+        Träger, spezifische Aktivität, Molmasse); die Menge ist das Ergebnis.
+        """
         try:
-            nuclide = self.db.get(self.nuclide_picker.require())
-            reference = self.read_reference()
+            details, origin = self.read_stock_details()
+            reference = details["reference"]
             requests = self.read_requests(reference)
             reserve = self._read_activity(self.v_reserve.get(), self.v_reserve_unit.get())
-            need = required_activity(nuclide, requests, reserve)
-            molar_mass = self.db.molar_mass_for(nuclide.name, True)[0]
-            result = solve_plan(Stock(nuclide, need, reference=reference, molar_mass=molar_mass),
-                                requests, reserve)
+            need = required_activity(details["nuclide"], requests, reserve)
+            result = solve_plan(Stock(activity=need, **details), requests, reserve)
         except (UnitError, PlanError, KeyError) as exc:
             return self.error(exc)
         when = f" ({format_timepoint(0, reference)})" if reference else ""
         headline = (tr("BENÖTIGTE AUSGANGSAKTIVITÄT zum Referenzzeitpunkt{when}: {activity} = "
                        "{activity2}\n(Die Mengenangabe der Stammlösung wurde für diese Rechnung "
                        "ignoriert.)", when=when, activity=format_activity(need, self.v_unit.get()), activity2=format_activity(need, 'Ci*')))
-        self.show_result(result, headline)
+        self.show_result(result, headline, molar_note=origin, kind="required")
 
     def compute_runs(self) -> None:
         """Berechnet die Reichweite bei regelmäßigem Bedarf."""
         try:
-            stock = self.read_stock()
+            stock, origin = self.read_stock_with_origin()
             unit = self.v_run_unit.get()
+            reserve_unit = self.v_run_reserve_unit.get()
             demands = [parse_activity(f"{part} {unit}")
                        for part in self.v_run_value.get().split(";") if part.strip()]
             if not demands:
                 raise UnitError(tr("Bitte den Bedarf je Durchlauf angeben."))
-            limit = int(parse_number(self.v_run_max.get())) if self.v_run_max.get().strip() else None
+            limit = read_count(self.v_run_max.get(), tr("Höchstens"), MAX_RUNS) \
+                if self.v_run_max.get().strip() else None
             result = max_runs(
                 stock, demands,
                 start=parse_timepoint(self.v_run_start.get(), stock.reference),
                 interval=parse_duration(self.v_run_interval.get()),
-                reserve=self._read_activity(self.v_run_reserve.get(), self.v_run_reserve_unit.get()),
+                reserve=self._read_activity(self.v_run_reserve.get(), reserve_unit),
                 limit=limit,
             )
         except (UnitError, PlanError, KeyError) as exc:
             return self.error(exc)
         n = result.n_served
-        text = (tr("REICHWEITE: Der Vorrat reicht für 1 Durchlauf.") if n == 1 else
-                tr("REICHWEITE: Der Vorrat reicht für {n} Durchläufe.", n=n))
-        self.show_result(result, text)
+        if result.capped:
+            text = tr("REICHWEITE: Eingeplant sind {n} Durchläufe (Obergrenze erreicht) – der "
+                      "Vorrat reicht für weitere.", n=n)
+        else:
+            text = (tr("REICHWEITE: Der Vorrat reicht für 1 Durchlauf.") if n == 1 else
+                    tr("REICHWEITE: Der Vorrat reicht für {n} Durchläufe.", n=n))
+        self.runs_units = (unit, reserve_unit)
+        self.show_result(result, text, molar_note=origin, kind="runs")
 
     def runs_to_plan(self) -> None:
-        """Übernimmt das letzte Ergebnis als feste Entnahmen in den Entnahmeplan."""
-        if self.result is None or not self.result.withdrawals:
-            return self.error(tr("Es gibt noch kein Ergebnis zum Übernehmen."))
-        reference = self.result.stock.reference
-        self.plan_rows = []
-        for w in self.result.withdrawals:
-            text = format_timepoint(w.time, reference) if reference else (
-                "0" if w.time == 0 else f"{fmt_number(w.time / 86400.0, 8).replace(',', '.')} d")
-            self.plan_rows.append({
-                "time": text, "kind": KIND_FIXED,
-                "value": fmt_number(w.activity / 1e3, 6), "unit": "kBq", "label": w.label,
-            })
+        """Übernimmt das Ergebnis der Reichweite als feste Entnahmen in den Entnahmeplan.
+
+        Übernommen werden nur die gedeckten Durchläufe (in der Einheit des
+        Bedarfs) und die Reserve; ein vorhandener Plan wird erst nach Rückfrage
+        ersetzt.
+        """
+        result = self.result
+        if result is None or self.result_kind != "runs" or self.runs_units is None:
+            return self.error(tr("Bitte zuerst „Reichweite berechnen“ – übernommen wird das "
+                                 "Ergebnis der Reichweite."))
+        served = [w for w in result.withdrawals if w.ok]
+        if not served:
+            return self.error(tr("Der Vorrat reicht für keinen Durchlauf – es gibt nichts zu "
+                                 "übernehmen."))
+        if self.plan_rows and not self.quiet and not messagebox.askyesno(
+                tr("Ergebnis in Entnahmeplan übernehmen"),
+                tr("Der Entnahmeplan enthält schon {n} Entnahmen. Sie werden durch die {m} "
+                   "Durchläufe ersetzt. Fortfahren?", n=len(self.plan_rows), m=len(served)),
+                parent=self):
+            return
+        unit, reserve_unit = self.runs_units
+        factor = parse_activity(f"1 {unit}")
+        reference = result.stock.reference
+        self.plan_rows = [{
+            "time": timepoint_text(w.time, reference), "kind": KIND_FIXED,
+            "value": number_text(w.activity / factor), "unit": unit, "label": w.label,
+        } for w in served]
+        # Die Reserve gilt wie bei der Reichweite nach der letzten Entnahme.
+        if result.reserve > 0:
+            self.v_reserve.set(number_text(result.reserve / parse_activity(f"1 {reserve_unit}")))
+            self.v_reserve_unit.set(reserve_unit)
+        else:
+            self.v_reserve.set("")
         self._refresh_plan_view()
         self.tabs.select(0)
         self.set_status(tr("Ergebnis in den Entnahmeplan übernommen – dort frei anpassbar."))
@@ -1025,8 +1110,13 @@ class App(tk.Tk):
         try:
             stock = self.read_stock()
             t = parse_timepoint(self.v_dec_time.get(), stock.reference)
-            a = stock.activity_at(t)
-        except (UnitError, PlanError, KeyError, OverflowError) as exc:
+            try:
+                a = stock.activity_at(t)
+            except OverflowError:
+                raise PlanError(tr("Der Zeitpunkt liegt so weit vor dem Referenzzeitpunkt, dass "
+                                   "die Aktivität nicht mehr darstellbar ist.")) from None
+        except (UnitError, PlanError, KeyError) as exc:
+            self.v_dec_result.set("")               # kein altes Ergebnis stehen lassen
             return self.error(exc)
         self.v_dec_result.set(
             tr("Aktivität am {timepoint}:\n{activity} = {activity2}\n({value} % von A₀, "
@@ -1039,6 +1129,7 @@ class App(tk.Tk):
             target = parse_activity(f"{self.v_dec_target.get()} {self.v_dec_target_unit.get()}")
             t = time_to_activity(stock.activity, target, stock.lam)
         except (UnitError, PlanError, KeyError) as exc:
+            self.v_dec_result.set("")               # kein altes Ergebnis stehen lassen
             return self.error(exc)
         when = tr("\nam {timepoint}", timepoint=format_timepoint(t, stock.reference)) \
             if stock.reference else ""
@@ -1055,19 +1146,32 @@ class App(tk.Tk):
     def plot_decay_only(self) -> None:
         """Zeichnet die reine Zerfallskurve der Stammlösung."""
         try:
-            stock = self.read_stock()
+            stock, origin = self.read_stock_with_origin()
         except (UnitError, PlanError, KeyError) as exc:
             return self.error(exc)
-        self.show_result(PlanResult(stock, ()), tr("ZERFALLSKURVE ohne Entnahmen"))
+        self.show_result(PlanResult(stock, ()), tr("ZERFALLSKURVE ohne Entnahmen"),
+                         molar_note=origin, kind="decay")
 
     # ------------------------------------------------------------------
     # Ausgabe
     # ------------------------------------------------------------------
 
-    def show_result(self, result: PlanResult, headline: str | None = None) -> None:
-        """Merkt sich ein Ergebnis und stellt es dar."""
+    def show_result(self, result: PlanResult, headline: str | None = None,
+                    molar_note: str = "", kind: str | None = None) -> None:
+        """Merkt sich ein Ergebnis und stellt es dar.
+
+        Args:
+            result: Das Ergebnis.
+            headline: Überschrift über der Zusammenfassung.
+            molar_note: Herkunft der Molmasse **dieses** Ergebnisses (das
+                Formular kann sich danach ändern).
+            kind: Aufgabe, aus der das Ergebnis stammt (``"runs"`` = Reichweite;
+                nur sie lässt sich in den Entnahmeplan übernehmen).
+        """
         self.result = result
         self.headline = headline
+        self.result_molar_note = molar_note
+        self.result_kind = kind
         self.refresh_output()
         if result.feasible:
             self.set_status(tr("Berechnung abgeschlossen."))
@@ -1085,12 +1189,7 @@ class App(tk.Tk):
         self.txt_summary.delete("1.0", "end")
         if getattr(self, "headline", None):
             self.txt_summary.insert("end", self.headline + "\n\n")
-        note = ""
-        if result.stock.molar_mass is not None:
-            try:
-                note = self.read_molar_mass()[1]
-            except UnitError:
-                note = ""
+        note = self.result_molar_note if result.stock.molar_mass is not None else ""
         self.txt_summary.insert("end", "\n".join(stock_lines(result.stock, unit, note)) + "\n")
         if result.withdrawals:
             self.txt_summary.insert("end", "\n")
@@ -1152,13 +1251,12 @@ class App(tk.Tk):
         if self.result is None or not self.result.withdrawals:
             return self.error(tr("Es gibt noch keine Ergebnistabelle zum Exportieren."))
         path = filedialog.asksaveasfilename(
-            defaultextension=".csv", filetypes=[("CSV-Datei", "*.csv")],
+            defaultextension=".csv", filetypes=[(tr("CSV-Datei"), "*.csv")],
             initialfile=f"plan_{self.result.stock.nuclide.name}.csv")
         if not path:
             return
-        unit = self.v_unit.get()
         try:
-            write_csv(self.result, path, unit if unit in ACTIVITY_UNITS else "Bq")
+            write_csv(self.result, path, csv_unit(self.v_unit.get(), self.result.stock.activity))
         except OSError as exc:
             return self.error(exc)
         self.set_status(tr("CSV gespeichert: {path}", path=path))
@@ -1169,7 +1267,7 @@ class App(tk.Tk):
             return self.error(tr("Es gibt noch kein Diagramm zum Speichern."))
         path = filedialog.asksaveasfilename(
             defaultextension=".png",
-            filetypes=[("PNG-Bild", "*.png"), ("PDF", "*.pdf"), ("SVG", "*.svg")],
+            filetypes=[(tr("PNG-Bild"), "*.png"), ("PDF", "*.pdf"), ("SVG", "*.svg")],
             initialfile=f"plan_{self.result.stock.nuclide.name}.png")
         if not path:
             return
@@ -1208,8 +1306,10 @@ class App(tk.Tk):
         if save:
             try:
                 theme.save_mode(mode)
-            except OSError:
-                pass                  # nicht speicherbar: gilt dann nur für diese Sitzung
+            except OSError as exc:
+                # nicht speicherbar: gilt dann nur für diese Sitzung – aber sagen, warum
+                self.set_status(tr("Farbschema gilt nur für diese Sitzung: {error}", error=exc),
+                                warn=True)
 
     def error(self, exc) -> None:
         """Meldet einen Eingabe- oder Rechenfehler an den Benutzer."""

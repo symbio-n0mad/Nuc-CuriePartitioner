@@ -45,6 +45,7 @@ from .i18n import N_, decimal_separator, settings_path, tr
 from .units import N_A, TIME_UNITS, UnitError, fmt_number, parse_number
 
 try:
+    import nucdb as _nucdb
     from nucdb import (
         PRACTICALLY_STABLE_S, IncompatibleSchemaError, NucDB, NuclideNameError,
         OverlayLockedError, UnknownNuclideError,
@@ -57,6 +58,28 @@ except ImportError as _exc:                                   # pragma: no cover
         "Das Paket 'nucdb' (Nukliddatenbank NucDB) fehlt. Installieren mit\n"
         "  pip install -e /pfad/zu/nc-database-editor\n"
         "bzw. nach der Veröffentlichung über die Abhängigkeit in pyproject.toml.") from _exc
+
+#: Älteste unterstützte NucDB-Fassung (Molmassen und Atomgewichte gibt es erst
+#: ab 1.4, siehe Abhängigkeit in pyproject.toml).
+MIN_NUCDB_VERSION = (1, 4, 0)
+
+#: Überschuss der Summe der Verzweigungsanteile über 1, der noch als Rundung
+#: gilt.  Wie in NucDB (ab 1.6 ``BRANCHING_SUM_TOLERANCE``): größere Summen
+#: würde NucDB beim Lesen kürzen, gespeichert wäre also nicht, was eingegeben
+#: wurde.
+BRANCHING_SUM_TOLERANCE = 1e-6
+
+#: Zerfallsart eigener Zerfallswege aus der Änderung (ΔZ, ΔA) von der Mutter
+#: zur Tochter (Schreibweise von NUBASE/NucDB; "B+" umfasst EC).
+_MODE_BY_DELTA = {
+    (1, 0): "B-", (2, 0): "2B-", (-1, 0): "B+", (-2, 0): "2B+", (-2, -4): "A",
+    (0, -1): "n", (0, -2): "2n", (-1, -1): "p", (-2, -2): "2p", (1, -1): "B-n",
+    (1, -2): "B-2n", (-2, -1): "B+p", (-1, -4): "B-A", (-3, -4): "B+A",
+}
+
+#: Zerfallsart für Zweige, deren Art sich nicht aus Z und A ablesen lässt
+#: (z. B. ein Zweig, der kurzlebige Zwischenglieder überspringt).
+GENERIC_DECAY_MODE = "?"
 
 #: Zweige mit kleinerem effektivem Anteil werden in Ketten weggelassen.
 MIN_BRANCHING = 1e-6
@@ -82,6 +105,38 @@ ATTRIBUTION = N_("Nukliddaten: NucDB (CC BY 4.0), nach DDEP (LNHB), ENSDF (IAEA 
 
 class NuclideDBError(ValueError):
     """Die Nukliddatenbank lässt sich nicht öffnen oder nicht beschreiben."""
+
+
+def _version_tuple(text: str) -> tuple[int, ...]:
+    """``"1.7.1"`` → ``(1, 7, 1)``; Zusätze wie ``.dev1`` oder ``rc1`` zählen nicht."""
+    numbers = []
+    for part in str(text).split("."):
+        match = re.match(r"\d+", part)
+        if not match:
+            break
+        numbers.append(int(match.group()))
+    return tuple(numbers)
+
+
+def nucdb_version() -> str:
+    """Fassung des geladenen Pakets ``nucdb`` (``"?"``, wenn unbekannt)."""
+    return str(getattr(_nucdb, "__version__", "") or "?")
+
+
+def check_nucdb_version() -> None:
+    """Prüft, ob das geladene NucDB neu genug ist (:data:`MIN_NUCDB_VERSION`).
+
+    Neuere Fassungen werden ohne Meldung angenommen.
+
+    Raises:
+        NuclideDBError: wenn NucDB älter oder seine Fassung nicht lesbar ist.
+    """
+    version = _version_tuple(nucdb_version())
+    if not version or version < MIN_NUCDB_VERSION:
+        raise NuclideDBError(tr(
+            "NucDB {version} ist zu alt: der Aktivitäts-Planer braucht mindestens NucDB "
+            "{minimum} (Molmassen und Atomgewichte).", version=nucdb_version(),
+            minimum=".".join(map(str, MIN_NUCDB_VERSION))))
 
 
 @dataclass(frozen=True)
@@ -210,10 +265,31 @@ def parse_decays(text: str) -> tuple[tuple[str, float], ...]:
 
 
 def _same_decays(a, b, rel_tol: float = 1e-5) -> bool:
-    """Gleiche Zerfallswege (Reihenfolge egal, Anteile mit Toleranz wegen Rundung)?"""
-    left, right = dict(a), dict(b)
-    return left.keys() == right.keys() and all(
-        math.isclose(left[k], right[k], rel_tol=rel_tol, abs_tol=1e-9) for k in left)
+    """Gleiche Zerfallswege (Reihenfolge egal, Anteile mit Toleranz wegen Rundung)?
+
+    Verglichen werden die Zweige als Ganzes, nicht je Tochter: NucDB kennt
+    mehrere Zweige zur selben Tochter (Nb-91 → Zr-91 über EC und β⁺).
+    """
+    left = sorted((str(d), float(f)) for d, f in a)
+    right = sorted((str(d), float(f)) for d, f in b)
+    return len(left) == len(right) and all(
+        dl == dr and math.isclose(fl, fr, rel_tol=rel_tol, abs_tol=1e-9)
+        for (dl, fl), (dr, fr) in zip(left, right))
+
+
+def decay_mode(parent: str, daughter: str) -> str:
+    """Zerfallsart eines eigenen Zweigs, abgeleitet aus Z und A von Mutter und Tochter.
+
+    NucDB braucht für jeden Zweig eine Zerfallsart: Zweige ohne Art hält es
+    für Teilzweige voneinander und zieht ihre Anteile ab.  Beispiele:
+    Mo-99 → Tc-99m ``"B-"``, Ra-226 → Rn-222 ``"A"``, Tc-99m → Tc-99 ``"IT"``;
+    sonst :data:`GENERIC_DECAY_MODE`.
+    """
+    p, d = nucdb_names.parse(parent), nucdb_names.parse(daughter)
+    delta = (d.z - p.z, d.a - p.a)
+    if delta == (0, 0):
+        return "IT"
+    return _MODE_BY_DELTA.get(delta, GENERIC_DECAY_MODE)
 
 
 def format_decays(decays: tuple[tuple[str, float], ...]) -> str:
@@ -270,8 +346,10 @@ def open_nucdb(path: str | Path | None = None, *, overlay=True, use_setting: boo
             der eingestellte Ordner nicht geht).
 
     Raises:
-        NuclideDBError: wenn die Datenbank fehlt oder nicht kompatibel ist.
+        NuclideDBError: wenn die Datenbank fehlt oder nicht kompatibel ist
+            oder NucDB zu alt ist (:func:`check_nucdb_version`).
     """
+    check_nucdb_version()
     target = path if path is not None else (configured_database_path() if use_setting else None)
     try:
         return NucDB(target, overlay=overlay)
@@ -375,7 +453,11 @@ class NuclideDB:
         modes = self.db.decay_modes(n.name)
         decays = tuple((m.daughter, float(m.effective_branching)) for m in modes
                        if not m.informational and m.daughter and m.effective_branching)
-        note = ", ".join(sorted({m.mode for m in modes if m.mode}))
+        if n.user:
+            # eigenes Nuklid: die eigene Notiz (die Zerfallsarten sind abgeleitet)
+            note = str((getattr(n, "fields", None) or {}).get("note") or "")
+        else:
+            note = ", ".join(sorted({m.mode for m in modes if m.mode}))
         try:
             source = n.preferred("half_life_s").source or ""
         except (KeyError, AttributeError, TypeError):
@@ -388,7 +470,7 @@ class NuclideDB:
         """Molmasse eines NucDB-Nuklids mit Quelle (NUCDB-INTEGRATION 3.2, Punkt 7)."""
         try:
             value = n.molar_mass()
-        except (AttributeError, TypeError, ValueError):        # NucDB < 1.4
+        except ValueError:
             return None, ""
         if value is None:
             return None, ""
@@ -570,11 +652,72 @@ class NuclideDB:
         Raises:
             NuclideDBError: bei ungültigen Angaben oder wenn sich nichts ändert.
         """
-        return [text for text, _ in self._user_changes(name, half_life, tuple(decays), stable,
-                                                       note, molar_mass)]
+        changes, _expected = self._user_changes(name, half_life, tuple(decays), stable, note,
+                                                molar_mass)
+        return [text for text, _ in changes if text]
+
+    @staticmethod
+    def _half_life_s(half_life) -> float:
+        """Halbwertszeit (Zahl in s oder Text mit Einheit, auch ``1/s``) in Sekunden, geprüft."""
+        try:
+            seconds = float(half_life) if isinstance(half_life, (int, float)) else \
+                nucdb_units.parse_quantity(str(half_life), "half_life").value
+        except (nucdb_units.UnitError, ValueError, TypeError) as exc:
+            raise NuclideDBError(str(exc)) from None
+        if not (math.isfinite(seconds) and seconds > 0):
+            raise NuclideDBError(tr("Die Halbwertszeit muss positiv und endlich sein."))
+        return seconds
+
+    def _checked_decays(self, key: str, decays) -> tuple[tuple[str, float, str], ...]:
+        """Prüft eigene Zerfallswege vollständig, bevor etwas geschrieben wird.
+
+        Returns:
+            ``(Tochter, Anteil, Zerfallsart)`` je Zweig, so wie NucDB sie
+            braucht (Zerfallsart aus :func:`decay_mode`).
+        """
+        branches = []
+        total = 0.0
+        for daughter, fraction in decays:
+            child = canonical_name(daughter)
+            try:
+                nucdb_names.parse(child)
+            except (NuclideNameError, ValueError):
+                raise NuclideDBError(tr("'{name}' ist kein gültiger Nuklidname (z. B. P-32, "
+                                        "Tc-99m).", name=daughter)) from None
+            if child == key:
+                raise NuclideDBError(tr("{name} kann nicht in sich selbst zerfallen.", name=key))
+            if child not in self:
+                raise NuclideDBError(tr("Die Tochter {daughter} steht nicht in der "
+                                        "Nukliddatenbank – bitte zuerst anlegen (stabile "
+                                        "Endprodukte als „stabil“).", daughter=child))
+            try:
+                value = float(fraction)
+            except (TypeError, ValueError):
+                value = math.nan
+            if not 0 < value <= 1:                     # auch NaN
+                raise NuclideDBError(tr("Verzweigungsanteil {name} → {daughter} muss zwischen "
+                                        "0 und 1 liegen.", name=key, daughter=child))
+            total += value
+            branches.append((child, value, decay_mode(key, child)))
+        if total > 1 + BRANCHING_SUM_TOLERANCE:
+            raise NuclideDBError(tr("Die Verzweigungsanteile von {name} ergeben zusammen {total}, "
+                                    "also mehr als 1.", name=key, total=fmt_number(total, 6)))
+        return tuple(branches)
 
     def _user_changes(self, name, half_life, decays, stable, note, molar_mass):
-        """Liste der Änderungen ``(Beschreibung, Aktion)`` für die Ergänzungsdatenbank."""
+        """Änderungen für die Ergänzungsdatenbank, vollständig geprüft.
+
+        Alles, was sich vorab prüfen lässt (Namen, Töchter, Anteile und ihre
+        Summe, Halbwertszeit, Molmasse), wird hier geprüft – geschrieben wird
+        erst danach, damit ein Fehler keinen halben Eintrag hinterlässt.
+
+        Returns:
+            ``(Änderungen, erwartete Zerfallswege)``: die Änderungen als
+            ``(Beschreibung, Aktion)`` (Beschreibung ``None`` = unverändert
+            übernommener Wert, nicht erwähnenswert); die erwarteten
+            Zerfallswege ``(Tochter, Anteil)`` zum Nachprüfen nach dem
+            Schreiben, ``None``, wenn sie sich nicht ändern.
+        """
         if not self.can_write:
             raise NuclideDBError(tr("Die Ergänzungsdatenbank ist abgeschaltet."))
         key = canonical_name(name)
@@ -585,35 +728,58 @@ class NuclideDB:
                                     name=name)) from None
         user = self.db.user
         comment = "ActivityPartitioner"
+        if molar_mass is not None:
+            molar_mass = float(molar_mass)
+            if not (math.isfinite(molar_mass) and molar_mass > 0):
+                raise NuclideDBError(tr("Die Molmasse von {name} muss positiv sein.", name=key))
         mass_u = None if molar_mass is None else \
-            molar_mass / getattr(_nucdb_physics, "MOLAR_MASS_CONSTANT_G", 1.0)
+            molar_mass / _nucdb_physics.MOLAR_MASS_CONSTANT_G
         changes = []
         if not self.is_central(key):
-            if not stable and half_life in (None, ""):
-                raise NuclideDBError(tr("Bitte die Halbwertszeit angeben (oder „stabil“ wählen)."))
+            if stable and decays:
+                raise NuclideDBError(tr("{name} ist stabil und kann keine Zerfallswege haben.",
+                                        name=key))
+            if not stable:
+                if half_life in (None, ""):
+                    raise NuclideDBError(tr("Bitte die Halbwertszeit angeben (oder „stabil“ "
+                                            "wählen)."))
+                self._half_life_s(half_life)
+            branches = () if stable else self._checked_decays(key, decays)
+            expected = tuple((d, f) for d, f, _mode in branches)
             text = (tr("eigenes stabiles Nuklid {name}", name=key) if stable else
                     tr("eigenes Nuklid {name}, T½ = {half}, Töchter: {decays}", name=key,
-                       half=half_life, decays=format_decays(decays) or "–"))
+                       half=half_life, decays=format_decays(expected) or "–"))
             changes.append((text, lambda: user.add_nuclide(
                 key, half_life=None if stable else half_life, stable=stable,
-                decays=list(decays), note=note or None, comment=comment)))
+                decays=list(branches), note=note or None, comment=comment)))
+            if mass_u is None and key in user.nuclide_names():
+                # add_nuclide ersetzt den ganzen Eintrag: eine schon gespeicherte
+                # eigene Molmasse bleibt erhalten, wenn keine neue angegeben ist.
+                kept = self.db.nuclide(key).preferred("mass_u")
+                if kept is not None and kept.value is not None:
+                    changes.append((None, lambda: user.add_value(
+                        key, "mass_u", float(kept.value), comment=comment, replace=True)))
             if mass_u is not None:
                 changes.append((tr("Molmasse {name}: {value} g/mol", name=key,
                                    value=fmt_number(molar_mass, 8)),
                                 lambda: user.add_value(key, "mass_u", mass_u, comment=comment,
                                                        replace=True)))
-            return changes
+            return changes, expected
         # Zentrales Nuklid: nur Abweichungen von den geltenden Werten speichern.
         current = self.get(key)
-        if stable:
+        if stable and not current.stable:
             raise NuclideDBError(tr("{name} steht in der zentralen Datenbank und lässt sich nicht "
                                     "als stabil eintragen.", name=key))
-        if half_life not in (None, ""):
-            try:
-                seconds = half_life if isinstance(half_life, (int, float)) else \
-                    nucdb_units.parse_quantity(str(half_life), "half_life").value
-            except (nucdb_units.UnitError, ValueError) as exc:
-                raise NuclideDBError(str(exc)) from None
+        expected = None
+        if current.stable:
+            if decays:
+                raise NuclideDBError(tr("{name} ist stabil und kann keine Zerfallswege haben.",
+                                        name=key))
+            if not stable and half_life not in (None, ""):
+                raise NuclideDBError(tr("{name} ist in der zentralen Datenbank stabil; eine eigene "
+                                        "Halbwertszeit ist nicht möglich.", name=key))
+        elif half_life not in (None, ""):
+            seconds = self._half_life_s(half_life)
             if not math.isclose(seconds, current.half_life_s, rel_tol=1e-7):
                 changes.append((tr("eigene Halbwertszeit {half} für {name} (übersteuert den Wert "
                                    "der zentralen Datenbank)", half=half_life, name=key),
@@ -621,14 +787,15 @@ class NuclideDB:
                                                        comment=comment, replace=True)))
         # Ohne Töchterangabe bleiben die Zerfallswege, wie sie sind (ein zentrales
         # Nuklid lässt sich nicht stabil machen, s. o.).
-        if decays and not _same_decays(decays, current.decays):
-            if not hasattr(user, "set_decays"):
-                raise NuclideDBError(tr("Eigene Zerfallswege für Nuklide der zentralen Datenbank "
-                                        "brauchen NucDB ≥ 1.2."))
-            changes.append((tr("eigene Zerfallswege für {name}: {decays} (ersetzen alle Zweige "
-                               "der zentralen Datenbank)", name=key,
-                               decays=format_decays(decays) or "–"),
-                            lambda: user.set_decays(key, list(decays), comment=comment)))
+        if decays:
+            branches = self._checked_decays(key, decays)
+            wanted = tuple((d, f) for d, f, _mode in branches)
+            if not _same_decays(wanted, current.decays):
+                expected = wanted
+                changes.append((tr("eigene Zerfallswege für {name}: {decays} (ersetzen alle "
+                                   "Zweige der zentralen Datenbank)", name=key,
+                                   decays=format_decays(wanted)),
+                                lambda: user.set_decays(key, list(branches), comment=comment)))
         if molar_mass is not None and (current.molar_mass is None or not math.isclose(
                 molar_mass, current.molar_mass, rel_tol=1e-9)):
             changes.append((tr("Molmasse {name}: {value} g/mol", name=key,
@@ -638,7 +805,7 @@ class NuclideDB:
         if not changes:
             raise NuclideDBError(tr("Keine Änderung gegenüber den geltenden Werten von {name}.",
                                     name=key))
-        return changes
+        return changes, expected
 
     def save_user_nuclide(self, name: str, *, half_life: str | float | None,
                           decays=(), stable: bool = False, note: str | None = None,
@@ -647,40 +814,83 @@ class NuclideDB:
 
         * Steht das Nuklid in der zentralen Datenbank, werden nur Abweichungen
           von den geltenden Werten gespeichert: eine eigene Halbwertszeit,
-          eigene Zerfallswege (ersetzen alle zentralen Zweige, NucDB ≥ 1.2)
-          und eine eigene Molmasse.
+          eigene Zerfallswege (ersetzen alle zentralen Zweige) und eine eigene
+          Molmasse.
         * Sonst wird ein eigenes Nuklid samt Zerfallswegen (und optional
           Molmasse) angelegt bzw. ersetzt.  Alle Töchter müssen schon in der
-          Datenbank stehen.
+          Datenbank stehen.  Ohne neue Molmasse bleibt eine schon gespeicherte
+          eigene erhalten.
+
+        Alle Angaben werden geprüft, bevor etwas geschrieben wird.  Die
+        Zerfallswege sind *effektive* Anteile (wie :attr:`Nuclide.decays`);
+        jeder Zweig bekommt seine Zerfallsart (:func:`decay_mode`).  Nach dem
+        Schreiben wird nachgeprüft, dass NucDB genau diese Anteile liefert;
+        sonst werden die Zerfallswege zurückgenommen (ein neues eigenes
+        Nuklid ganz) und es gibt einen Fehler.
 
         Args:
             half_life: Halbwertszeit in s oder Text mit Einheit (``"65,94 h"``);
                 auch eine Zerfallskonstante ist erlaubt (``"2.9e-6 1/s"``).
+            decays: Zerfallswege ``(Tochter, effektiver Anteil)``; Summe
+                höchstens 1.
             molar_mass: Molmasse in g/mol (gespeichert als Atommasse ``mass_u``).
 
         Returns:
             Den kanonischen Namen.
 
         Raises:
-            NuclideDBError: bei gesperrter Ergänzungsdatenbank, ungültigen
-                Angaben oder wenn sich nichts ändert.
+            NuclideDBError: bei abgeschalteter, gesperrter oder nicht
+                beschreibbarer Ergänzungsdatenbank, ungültigen Angaben oder
+                wenn sich nichts ändert.
         """
         key = canonical_name(name)
-        changes = self._user_changes(name, half_life, tuple(decays), stable, note, molar_mass)
+        changes, expected = self._user_changes(name, half_life, tuple(decays), stable, note,
+                                               molar_mass)
+        user = self.db.user
         try:
+            had_entry = key in user.nuclide_names()
+            old_decays = [dict(r) for r in user.decays(key)]
             for _text, action in changes:
                 action()
+            self.reload()
+            if expected is not None:
+                stored = self.get(key).decays
+                if not _same_decays(stored, expected):
+                    self._restore_decays(key, had_entry, old_decays)
+                    raise NuclideDBError(tr(
+                        "NucDB liest die Zerfallswege von {name} anders, als sie eingegeben "
+                        "wurden ({stored} statt {decays}). Die Zerfallswege wurden deshalb "
+                        "nicht gespeichert.", name=key, stored=format_decays(stored) or "–",
+                        decays=format_decays(expected) or "–"))
         except OverlayLockedError:
             raise NuclideDBError(tr("Die Ergänzungsdatenbank wird gerade von einem anderen "
                                     "Programm beschrieben – bitte gleich noch einmal "
                                     "versuchen.")) from None
+        except NuclideDBError:
+            raise
+        except OSError as exc:
+            raise NuclideDBError(tr("Die Ergänzungsdatenbank {path} lässt sich nicht "
+                                    "beschreiben: {error}", path=self.overlay_path,
+                                    error=exc)) from None
         except (nucdb_units.UnitError, ValueError) as exc:
-            if isinstance(exc, NuclideDBError):
-                raise
             raise NuclideDBError(str(exc)) from None
         finally:
             self.reload()
         return key
+
+    def _restore_decays(self, key: str, had_entry: bool, old_decays: list[dict]) -> None:
+        """Nimmt eigene Zerfallswege zurück (nach einer missglückten Nachprüfung)."""
+        user = self.db.user
+        comment = "ActivityPartitioner"
+        self.reload()
+        if not had_entry and key in user.nuclide_names() and not self.is_central(key):
+            user.remove_nuclide(key, comment=comment)        # neu angelegt: ganz zurück
+        elif old_decays:
+            user.set_decays(key, [(r.get("daughter"), r.get("branching"), r.get("mode"),
+                                   r.get("branching_unc")) for r in old_decays],
+                            comment=comment)
+        elif user.decays(key):
+            user.remove_decays(key, comment=comment)
 
     def remove_user_entry(self, name: str) -> None:
         """Entfernt den eigenen Eintrag (eigenes Nuklid, eigene Werte und Zerfallswege)."""
@@ -698,6 +908,10 @@ class NuclideDB:
             raise NuclideDBError(tr("Die Ergänzungsdatenbank wird gerade von einem anderen "
                                     "Programm beschrieben – bitte gleich noch einmal "
                                     "versuchen.")) from None
+        except OSError as exc:
+            raise NuclideDBError(tr("Die Ergänzungsdatenbank {path} lässt sich nicht "
+                                    "beschreiben: {error}", path=self.overlay_path,
+                                    error=exc)) from None
         except ValueError as exc:
             raise NuclideDBError(str(exc)) from None
         finally:

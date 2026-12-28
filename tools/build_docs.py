@@ -40,15 +40,32 @@ MATHJAX_SHA512 = ("Bt+SSVU8eBG27zChVewOicYs7Xsdt40qm4+UpHyX7k0/O9NliPc+x77k1/FEs
                   "geW0OhGw==")
 #: Benötigte Teile aus dem Archiv (Pfad unter package/es5/).
 MATHJAX_PARTS = ("tex-mml-chtml.js", "output/chtml/fonts/woff-v2/")
+#: Wird als Letztes geschrieben: fehlt sie, ist das Auspacken nicht fertig geworden.
+MATHJAX_MARKER = MATHJAX_DIR / "LICENSE.txt"
+
+
+def mathjax_complete() -> bool:
+    """MathJax vollständig ausgepackt (Skript, Schriften und Abschlussdatei)?"""
+    fonts = MATHJAX_DIR / "output" / "chtml" / "fonts" / "woff-v2"
+    return (MATHJAX_MARKER.is_file() and (MATHJAX_DIR / "tex-mml-chtml.js").is_file()
+            and fonts.is_dir() and any(fonts.glob("*.woff")))
 
 
 def fetch_mathjax() -> None:
-    """Lädt MathJax, falls es noch nicht in docs/_static/mathjax liegt."""
-    if (MATHJAX_DIR / "tex-mml-chtml.js").is_file():
+    """Lädt MathJax, falls es noch nicht vollständig in docs/_static/mathjax liegt."""
+    if mathjax_complete():
         return
+    # Reste eines abgebrochenen Laufs entfernen, damit nichts Halbes übrig bleibt
+    if MATHJAX_DIR.exists():
+        shutil.rmtree(MATHJAX_DIR)
     print(f"Lade MathJax: {MATHJAX_URL}")
-    with urllib.request.urlopen(MATHJAX_URL, timeout=60) as response:
-        data = response.read()
+    try:
+        with urllib.request.urlopen(MATHJAX_URL, timeout=60) as response:
+            data = response.read()
+    except OSError as exc:              # URLError, Zeitüberschreitung, Verbindungsabbruch
+        reason = getattr(exc, "reason", exc)
+        sys.exit(f"MathJax ließ sich nicht laden ({MATHJAX_URL}): {reason}\n"
+                 "Für den ersten Doku-Bau ist eine Internetverbindung nötig.")
     digest = base64.b64encode(hashlib.sha512(data).digest()).decode()
     if digest != MATHJAX_SHA512:
         sys.exit("MathJax-Archiv: Prüfsumme stimmt nicht – abgebrochen.")

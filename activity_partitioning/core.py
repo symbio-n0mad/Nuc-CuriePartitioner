@@ -42,10 +42,11 @@ from .i18n import tr
 
 import math
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Iterable, Sequence
 
 from .nuclides import Nuclide
+from .schedule import shift_datetime
 from .units import N_A, Quantity, parse_quantity
 
 #: Relative Toleranz für "reicht gerade noch"-Vergleiche (Rundungsfehler).
@@ -67,13 +68,20 @@ def growth(lam: float, t: float) -> float:
 
     Raises:
         PlanError: wenn ``t`` so weit in der Zukunft liegt, dass praktisch
-            keine Aktivität mehr vorhanden ist (über ~1000 Halbwertszeiten).
+            keine Aktivität mehr vorhanden ist, oder so weit davor, dass sich
+            die Aktivität nicht mehr darstellen lässt (jeweils über ~1000
+            Halbwertszeiten).
     """
     x = lam * t
     if x > MAX_EXPONENT:
         raise PlanError(
             tr("Ein Zeitpunkt liegt mehr als ca. 1000 Halbwertszeiten nach dem "
                "Referenzzeitpunkt – dort ist keine Aktivität mehr vorhanden.")
+        )
+    if x < -MAX_EXPONENT:
+        raise PlanError(
+            tr("Ein Zeitpunkt liegt mehr als ca. 1000 Halbwertszeiten vor dem "
+               "Referenzzeitpunkt – so weit lässt sich nicht zurückrechnen.")
         )
     return math.exp(x)
 
@@ -132,13 +140,13 @@ class Stock:
             raise PlanError(tr("{name} ist stabil und hat keine Aktivität.", name=self.nuclide.name))
         if not (self.activity > 0 and math.isfinite(self.activity)):
             raise PlanError(tr("Die Aktivität der Stammlösung muss größer als null sein."))
-        if self.volume is not None and not self.volume > 0:
+        if self.volume is not None and not (self.volume > 0 and math.isfinite(self.volume)):
             raise PlanError(tr("Das Volumen der Stammlösung muss größer als null sein."))
         if self.molar_mass is not None and not (self.molar_mass > 0
                                                 and math.isfinite(self.molar_mass)):
             raise PlanError(tr("Die Molmasse muss größer als null sein."))
         if self.specific_activity is not None:
-            if not self.specific_activity > 0:
+            if not (self.specific_activity > 0 and math.isfinite(self.specific_activity)):
                 raise PlanError(tr("Die spezifische Aktivität muss größer als null sein."))
             limit = self.nuclide.max_specific_activity
             if self.specific_activity > limit * (1 + 1e-6):
@@ -180,10 +188,14 @@ class Stock:
         return self.amount_at(t) * self.molar_mass
 
     def datetime_of(self, t: float) -> datetime | None:
-        """Kalenderzeitpunkt zur relativen Zeit ``t`` (``None`` ohne Referenzdatum)."""
+        """Kalenderzeitpunkt zur relativen Zeit ``t`` (lokale Uhrzeit, mit Sommerzeit).
+
+        ``None`` ohne Referenzdatum oder wenn der Zeitpunkt außerhalb der Jahre
+        1 bis 9999 liegt.
+        """
         if self.reference is None:
             return None
-        return self.reference + timedelta(seconds=t)
+        return shift_datetime(self.reference, t)
 
     @classmethod
     def from_quantity(
@@ -205,7 +217,7 @@ class Stock:
         Aktivität                 :math:`A_0 = A`
         Aktivitätskonzentration   :math:`A_0 = c_A \\cdot V_0`
         Stoffmenge, trägerfrei    :math:`A_0 = \\lambda N_\\mathrm{A} \\, n`
-        Teilchenzahl, trägerfrei  :math:`A_0 = \\lambda N`
+        Teilchenzahl, trägerfrei  :math:`A_0 = \\lambda N` (geträgert abgelehnt)
         Stoffmenge, geträgert     :math:`A_0 = a_0 \\cdot n_\\mathrm{gesamt}`
         Masse                     wie Stoffmenge mit :math:`n = m / M`
         Konzentration             wie oben mit :math:`n = c \\cdot V_0`
@@ -223,6 +235,14 @@ class Stock:
                 (``"1 g"``, ``"2 mg/mL"``).
         """
         q = parse_quantity(quantity) if isinstance(quantity, str) else quantity
+        if q.particles and specific_activity is not None:
+            # Zählen die Teilchen nur die radioaktiven Atome oder das ganze
+            # Material?  Statt zu raten: eindeutige Angabe verlangen.
+            raise PlanError(
+                tr("Eine Teilchenzahl ist bei geträgertem Material nicht eindeutig (nur "
+                   "radioaktive Atome oder alle Teilchen?) – bitte Aktivität, Stoffmenge "
+                   "oder Masse angeben.")
+            )
         if q.per == "amount":
             raise PlanError(
                 tr("Eine spezifische Aktivität allein legt die Menge nicht fest – bitte "
@@ -268,6 +288,8 @@ class Request:
     label: str = ""
 
     def __post_init__(self) -> None:
+        if not math.isfinite(self.time):
+            raise PlanError(tr("Der Zeitpunkt einer Entnahme muss eine endliche Zahl sein."))
         if (self.activity is None) == (self.weight is None):
             raise PlanError(tr("Eine Entnahme braucht entweder eine feste Aktivität oder ein Gewicht."))
         value = self.activity if self.activity is not None else self.weight
@@ -396,7 +418,7 @@ class PlanResult:
 
 
 def _build(stock: Stock, items: Sequence[tuple[Request, float]], limit_ref: float | None = None,
-           **extra) -> PlanResult:
+           shares_unserved: bool = False, **extra) -> PlanResult:
     """Geht die Entnahmen chronologisch durch und bucht sie vom Vorrat ab.
 
     Args:
@@ -404,6 +426,9 @@ def _build(stock: Stock, items: Sequence[tuple[Request, float]], limit_ref: floa
         items: Paare ``(Entnahmewunsch, Aktivität in Bq)``, zeitlich sortiert.
         limit_ref: Referenzbezogene Aktivität, die höchstens verbraucht werden
             darf (Vorrat minus Reserve).  Standard: der gesamte Vorrat.
+        shares_unserved: Anteils-Entnahmen gelten als nicht gedeckt, ohne
+            etwas zu verbrauchen (für sie bleibt nichts übrig, siehe
+            :func:`solve_plan`).
 
     Sobald eine Entnahme nicht mehr gedeckt ist, gelten sie und alle späteren
     als nicht durchführbar (``ok = False``).
@@ -416,9 +441,12 @@ def _build(stock: Stock, items: Sequence[tuple[Request, float]], limit_ref: floa
     for request, activity in items:
         g = growth(lam, request.time)
         need = activity * g
-        ok = not exhausted and used + need <= limit * (1 + REL_TOL) + 1e-300
-        if not ok:
-            exhausted = True
+        if shares_unserved and request.weight is not None:
+            ok = False          # bekommt nichts; spätere feste Entnahmen bleiben möglich
+        else:
+            ok = not exhausted and used + need <= limit * (1 + REL_TOL) + 1e-300
+            if not ok:
+                exhausted = True
         before = (a0 - used) / g
         if ok:
             used = min(used + need, a0)
@@ -516,7 +544,8 @@ def solve_plan(
             share_unit = available / weight_ref
         else:
             # Feste Entnahmen (+ Reserve) brauchen schon alles: für die
-            # Anteile bleibt nichts, sie entfallen.
+            # Anteile bleibt nichts – sie bleiben als nicht gedeckte Zeilen
+            # (Aktivität 0) im Ergebnis, damit sie in Tabelle und Zählung nicht fehlen.
             share_unit = 0.0
             shortfall = -available
             notes.append(tr("Feste Entnahmen und Reserve verbrauchen den gesamten Vorrat – für die "
@@ -524,13 +553,10 @@ def solve_plan(
     elif available < -a0 * REL_TOL:
         shortfall = -available
 
-    items = [
-        (r, r.activity if r.activity is not None else r.weight * share_unit)
-        for r in requests
-        if r.activity is not None or share_unit
-    ]
+    items = [(r, r.activity if r.activity is not None else r.weight * share_unit)
+             for r in requests]
     return _build(
-        stock, items, limit_ref=a0 - res_ref,
+        stock, items, limit_ref=a0 - res_ref, shares_unserved=share_unit == 0.0,
         share_unit=share_unit, reserve=reserve, reserve_time=reserve_time,
         shortfall_ref=shortfall, notes=tuple(notes),
     )
@@ -591,11 +617,20 @@ def max_runs(
         interval: Abstand der Durchläufe (s), größer als null.
         reserve: Aktivität in Bq, die nach dem letzten Durchlauf noch
             vorhanden sein soll.
-        limit: Optionale Obergrenze für die Zahl der Durchläufe.
+        limit: Optionale Obergrenze für die Zahl der Durchläufe (mindestens 1).
 
     Returns:
         Plan mit genau den durchführbaren Durchläufen; ``remaining_ref``
-        enthält den unverbrauchten Rest.
+        enthält den unverbrauchten Rest.  ``capped`` ist gesetzt, wenn
+        ``limit`` oder :data:`MAX_RUNS` die Rechnung beendet hat, obwohl der
+        nächste Durchlauf noch gedeckt wäre.  Reicht der Vorrat nicht einmal
+        für den ersten Durchlauf, ist das Ergebnis nicht durchführbar
+        (``shortfall_ref`` = Bedarf des ersten Durchlaufs samt Reserve minus
+        Vorrat, referenzbezogen).
+
+    Raises:
+        PlanError: bei ungültigen Eingaben oder wenn der erste Durchlauf mehr
+            als ca. 1000 Halbwertszeiten vom Referenzzeitpunkt entfernt liegt.
     """
     demands = [per_run] if isinstance(per_run, (int, float)) else list(per_run)
     if not demands or any(not d > 0 for d in demands):
@@ -604,24 +639,29 @@ def max_runs(
         raise PlanError(tr("Das Intervall muss größer als null sein."))
     if reserve < 0:
         raise PlanError(tr("Die Reserve darf nicht negativ sein."))
+    if limit is not None and limit < 1:
+        raise PlanError(tr("Die Obergrenze für die Durchläufe muss mindestens 1 sein."))
 
     lam, a0 = stock.lam, stock.activity
     cap = MAX_RUNS if limit is None else min(limit, MAX_RUNS)
     items: list[tuple[Request, float]] = []
     used = 0.0
     capped = False
+    shortfall = 0.0
     k = 0
     while True:
         t = start + k * interval
-        if lam * t > MAX_EXPONENT:
-            break
-        g = math.exp(lam * t)
+        if k > 0 and lam * t > MAX_EXPONENT:
+            break           # dort ist praktisch nichts mehr übrig
+        g = growth(lam, t)  # erster Durchlauf außerhalb des Rechenbereichs: PlanError
         activity = demands[k % len(demands)]
         need = activity * g
         if used + need + reserve * g > a0 * (1 + REL_TOL):
+            if k == 0:
+                shortfall = need + reserve * g - a0
             break
         if k >= cap:
-            capped = limit is None
+            capped = True   # Obergrenze erreicht, der Vorrat reichte noch weiter
             break
         used += need
         items.append((Request.fixed(t, activity, label=tr("Durchlauf {v}", v=k + 1)), activity))
@@ -629,8 +669,8 @@ def max_runs(
 
     return _build(
         stock, items,
-        reserve=reserve, reserve_time=items[-1][0].time if items and reserve else None,
-        capped=capped,
+        reserve=reserve, reserve_time=(items[-1][0].time if items else start) if reserve else None,
+        capped=capped, shortfall_ref=shortfall,
     )
 
 
@@ -653,6 +693,8 @@ def required_activity(
             (Standard: Zeitpunkt der letzten Entnahme).
     """
     requests = list(requests)
+    if reserve < 0:
+        raise PlanError(tr("Die Reserve darf nicht negativ sein."))
     if any(r.activity is None for r in requests):
         raise PlanError(tr("Für die Bedarfsrechnung müssen alle Entnahmen feste Aktivitäten haben."))
     if not requests:

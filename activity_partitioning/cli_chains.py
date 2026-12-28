@@ -46,6 +46,14 @@ def parse_molar_masses(items) -> dict[str, float]:
     return result
 
 
+def _uncertainty(text: str) -> float:
+    """Relative Unsicherheit aus einer Prozentangabe (0 ≤ u < 100 %, wie in der Oberfläche)."""
+    value = parse_number(text) / 100.0
+    if not 0 <= value < 1:
+        raise UnitError(tr("Die Unsicherheit muss zwischen 0 und 100 % liegen."))
+    return value
+
+
 def _chain(args) -> DecayChain:
     return DecayChain(shared_database(), args.nuklid,
                       parse_molar_masses(getattr(args, "molmasse", None)))
@@ -165,8 +173,7 @@ def cmd_toechter(args) -> int:
     if notes:
         print("\n" + "\n".join(notes))
     if args.csv:
-        write_forward_csv(solution, times, args.csv, reference,
-                          unit if not unit.endswith("*") else "Bq")
+        write_forward_csv(solution, times, args.csv, reference, unit)
         print(tr("\nCSV gespeichert: {csv}", csv=args.csv))
 
     def figure(fig):
@@ -193,7 +200,7 @@ def cmd_rueckrechnung(args) -> int:
     if member not in chain.nuclides:
         raise ChainError(tr("{member} gehört nicht zur Zerfallskette von {head}.", member=member, head=chain.head))
     activity = chain.activity_from(member, value)
-    unc = parse_number(args.unsicherheit) / 100.0
+    unc = _uncertainty(args.unsicherheit)
     separated = None
     if args.abgetrennt:
         if args.gleichgewicht:
@@ -203,7 +210,7 @@ def cmd_rueckrechnung(args) -> int:
     if args.gleichgewicht:
         result = members_in_equilibrium(chain, member, activity, unc)
     elif args.mutter:
-        unc_head = parse_number(args.unsicherheit_mutter) / 100.0
+        unc_head = _uncertainty(args.unsicherheit_mutter)
         # Unsicherheit des Verhältnisses: beide Messungen quadratisch addiert.
         result = age_from_ratio(chain, member, activity, chain.activity_from(chain.head, args.mutter),
                                 (unc ** 2 + unc_head ** 2) ** 0.5, separated)

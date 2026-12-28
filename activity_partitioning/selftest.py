@@ -4,8 +4,18 @@
 ``--selftest``.  Geprüft wird, ob alles mitgepackt wurde, was zur Laufzeit
 gebraucht wird: Nukliddatenbank (mit Molmassen), Übersetzungen, Icon,
 HTML-Dokumentation, Rechenkern, Zerfallsketten, Diagramme (hell und dunkel),
-die Tk-Anbindung von matplotlib und die Kommandozeile in beiden Sprachen.  Ein Fenster wird dabei nicht geöffnet, der Test läuft also auch
-ohne Bildschirm.
+die Tk-Anbindung von matplotlib und die Kommandozeile in beiden Sprachen.
+Ein Fenster wird dabei nicht geöffnet, der Test läuft also auch ohne
+Bildschirm.
+
+Die Nukliddatenbank wird ausdrücklich aus dem mitgepackten Paket ``nucdb``
+geöffnet – nicht über die Einstellung oder eine NucOffice-Datenbank auf dem
+Rechner, sonst bestünde der Test auch mit fehlenden Daten im Paket.  Alle
+Rechenprüfungen benutzen diese Datenbank ohne Ergänzungsdatenbank.
+
+Prüfungen, die hier nicht möglich sind (Fenster ohne Bildschirm,
+Dokumentation im Quellcode ohne Doku-Bau), erscheinen als ``skip`` und
+zählen nicht als Fehler.
 """
 
 from __future__ import annotations
@@ -16,14 +26,42 @@ import sys
 from pathlib import Path
 
 
+class Skipped(Exception):
+    """Eine Prüfung ist hier nicht möglich (Grund als Text); kein Fehler."""
+
+
 def _check(name: str, func) -> bool:
     try:
         detail = func()
+    except Skipped as reason:
+        print(f"  skip    {name}: {reason}")
+        return True
     except Exception as exc:                         # noqa: BLE001 – alles melden
         print(f"  FEHLER  {name}: {type(exc).__name__}: {exc}")
         return False
     print(f"  ok      {name}" + (f" ({detail})" if detail else ""))
     return True
+
+
+def packaged_database_path() -> Path:
+    """Ordner der mit dem Paket ``nucdb`` gelieferten Datenbank.
+
+    Raises:
+        FileNotFoundError: wenn sie fehlt (z. B. nicht mitgepackt).
+    """
+    from nucdb import locate
+    finder = getattr(locate, "packaged_database", None)         # NucDB ≥ 1.7
+    path = finder() if finder is not None else (
+        locate.PACKAGE_DATA if locate.is_database(locate.PACKAGE_DATA) else None)
+    if path is None:
+        raise FileNotFoundError(f"mitgelieferte NucDB-Daten fehlen: {locate.PACKAGE_DATA}")
+    return Path(path)
+
+
+def packaged_database():
+    """Die mitgepackte Datenbank ohne Ergänzungsdatenbank (:class:`NuclideDB`)."""
+    from .nuclides import NuclideDB
+    return NuclideDB(packaged_database_path(), overlay=False)
 
 
 def main() -> int:
@@ -34,13 +72,15 @@ def main() -> int:
     def database():
         # NUCDB-INTEGRATION 1.2: im gebauten Programm muss die mitgepackte
         # Datenbank vollständig sein (4454 Nuklide in Datenstand 2026.11).
-        from .nuclides import NuclideDB
-        db = NuclideDB(overlay=False)
+        from .nuclides import check_nucdb_version, nucdb_version
+        check_nucdb_version()
+        db = packaged_database()
+        assert db.path.resolve() == packaged_database_path().resolve(), db.path
         total = len(db.db.nuclides())
         assert total >= 4454, f"nur {total} Nuklide"
         assert "U-238" in db and db.get("Mo-99").decays
         assert db.get("U-238").molar_mass and db.molar_mass_for("P-32", False)[0]
-        return f"{total} Nuklide, Stand {db.data_version}, aus {db.path}"
+        return f"NucDB {nucdb_version()}, {total} Nuklide, Stand {db.data_version}, aus {db.path}"
 
     def catalog():
         from .i18n import catalog as load
@@ -60,15 +100,14 @@ def main() -> int:
         if index is None:
             # im Quellcode ohne Doku-Bau erlaubt (dann öffnet sich die Online-Fassung)
             assert not is_frozen(), "HTML-Dokumentation fehlt im Programmpaket"
-            return "nicht gebaut – Hilfe öffnet die Online-Fassung"
+            raise Skipped("nicht gebaut – Hilfe öffnet die Online-Fassung")
         assert (index.parent / "Dokumentation.html").stat().st_size > 50_000
         assert (index.parent / "_static" / "mathjax" / "tex-mml-chtml.js").is_file()
         return "HTML mit MathJax"
 
     def core():
         from .core import Stock, split_equally
-        from .nuclides import NuclideDB
-        plan = split_equally(Stock(NuclideDB().get("P-32"), 37e6), [0, 7 * 86400])
+        plan = split_equally(Stock(packaged_database().get("P-32"), 37e6), [0, 7 * 86400])
         first, second = plan.withdrawals
         # gleiche Portionen, Vorrat restlos aufgeteilt
         assert plan.feasible and abs(first.activity - second.activity) < 1e-6 * first.activity
@@ -77,8 +116,7 @@ def main() -> int:
 
     def chains():
         from .chains import DecayChain
-        from .nuclides import NuclideDB
-        chain = DecayChain(NuclideDB(), "U-238")
+        chain = DecayChain(packaged_database(), "U-238")
         assert chain.equilibrium_time() > 1e13
         return "U-238-Reihe"
 
@@ -86,11 +124,10 @@ def main() -> int:
         import matplotlib
         matplotlib.use("Agg")
         from .core import PlanResult, Stock
-        from .nuclides import NuclideDB
         from .plotting import plot_plan
         buffer = io.BytesIO()
         from . import plotting
-        result = PlanResult(Stock(NuclideDB().get("P-32"), 1e6), ())
+        result = PlanResult(Stock(packaged_database().get("P-32"), 1e6), ())
         try:
             for dark in (True, False):
                 plotting.use_dark(dark)
@@ -112,12 +149,12 @@ def main() -> int:
         import tkinter
         if sys.platform != "win32" and not os.environ.get("DISPLAY") \
                 and not os.environ.get("WAYLAND_DISPLAY"):
-            return "übersprungen – kein Bildschirm"
+            raise Skipped("kein Bildschirm")
         from .gui import App
         try:
             app = App(quiet=True)
         except tkinter.TclError as exc:
-            return f"übersprungen – {exc}"
+            raise Skipped(str(exc)) from None
         try:
             app.withdraw()
             app.update()

@@ -36,14 +36,14 @@ from .chains import (
 )
 from . import theme
 from .cli_chains import parse_molar_masses
-from .gui_widgets import NuclidePicker
+from .gui_widgets import NuclidePicker, csv_unit
 from .nuclides import canonical_name
 from .plotting import (
     auto_time_end, chain_styles, default_plot_members, light_colors, plot_chain, plot_inverse,
 )
 from .report import format_table
 from .schedule import format_timepoint, parse_datetime, parse_timepoint
-from .units import ACTIVITY_UNITS, UnitError, parse_number, unit_label
+from .units import UnitError, parse_number, unit_label
 
 ACT_UNITS = ["Bq", "kBq", "MBq", "GBq", "µCi", "mCi", "Ci", "dpm"]
 AMOUNT_UNITS = ACT_UNITS + ["Teilchen", "fmol", "pmol", "nmol", "µmol", "mmol", "mol",
@@ -395,15 +395,24 @@ class ChainPanel(ttk.Frame):
     # ------------------------------------------------------------------
 
     def reload_nuclides(self) -> None:
-        """Nach Änderungen an der Datenbank: Liste und Kette neu aufbauen."""
-        if not self.v_head.get() or self.v_head.get() not in self.app.db:
-            self.v_head.set("Mo-99")
+        """Nach Änderungen an der Datenbank: Liste und Kette neu aufbauen.
+
+        Ein gezeigtes Ergebnis beruht auf den alten Daten und wird verworfen.
+        Ein Mutternuklid, das es nicht mehr gibt, bleibt im Feld stehen (als
+        „unbekannt“ markiert) – es wird nicht stillschweigend ersetzt.
+        """
+        if not self.v_head.get().strip():
+            self.v_head.set("Mo-99")              # Voreinstellung beim Start
         self.head_picker.refresh()
         self.head_picker.commit()
+        self.clear_result()
         self.load_chain()
 
     def load_chain(self) -> None:
-        """Baut die Kette des gewählten Mutternuklids auf und zeigt ihre Übersicht."""
+        """Baut die Kette des gewählten Mutternuklids auf und zeigt ihre Übersicht.
+
+        Ein Ergebnis einer anderen Kette wird dabei verworfen.
+        """
         self.chain = None
         text, members = "", []
         if not self.v_head.get():
@@ -420,6 +429,9 @@ class ChainPanel(ttk.Frame):
         self.txt_chain.insert("1.0", text)
         self.txt_chain.configure(state="disabled")
         self._fill_member_menu()
+        if self.last is not None and (self.chain is None
+                                      or self._last_chain().head != self.chain.head):
+            self.clear_result()
         self.cb_member.configure(values=members)
         if self.v_member.get() not in members:
             # Vorauswahl: die erste Tochter
@@ -465,15 +477,34 @@ class ChainPanel(ttk.Frame):
     def _require_chain(self) -> DecayChain:
         """Die Kette zum Mutternuklid im Feld – auch wenn der Name gerade erst getippt wurde.
 
-        Übernimmt zugleich die eigenen Molmassen aus dem Feld „Molmassen“.
+        Liefert eine **eigene** Kette für diese Rechnung, mit den Molmassen aus
+        dem Feld „Molmassen“.  So ändert ein späteres Bearbeiten des Felds (oder
+        eine fehlgeschlagene Rechnung) nicht nachträglich ein gezeigtes Ergebnis.
         """
         name = self.head_picker.require()
         if self.chain is None or self.chain.head != name:
             self.load_chain()
         if self.chain is None:
             raise ChainError(tr("Bitte zuerst ein Mutternuklid mit hinterlegter Zerfallskette wählen."))
-        self.chain.set_molar_masses(parse_molar_masses([self.v_molar.get()]))
-        return self.chain
+        chain = DecayChain(self.app.db, self.chain.head)
+        chain.set_molar_masses(parse_molar_masses([self.v_molar.get()]))
+        return chain
+
+    def _last_chain(self) -> DecayChain:
+        """Kette des gezeigten Ergebnisses."""
+        last = self.last
+        return last["solution"].chain if last["kind"] == "forward" else last["result"].chain
+
+    def clear_result(self) -> None:
+        """Verwirft das gezeigte Ergebnis (z. B. nach Wechsel der Kette oder der Daten)."""
+        if self.last is None:
+            return
+        self.last = None
+        self.txt_result.configure(state="normal")
+        self.txt_result.delete("1.0", "end")
+        self.txt_result.configure(state="disabled")
+        self.figure.clear()
+        self.canvas.draw_idle()
 
     def apply_theme(self) -> None:
         """Farben, die nicht über ttk-Stile laufen (Textmarkierungen), neu setzen."""
@@ -569,6 +600,8 @@ class ChainPanel(ttk.Frame):
                 head = chain.activity_from(
                     chain.head, f"{self.v_head_value.get()} {self.v_head_unit.get()}")
                 unc_head = parse_number(self.v_head_unc.get() or "0") / 100.0
+                if unc_head < 0 or unc_head >= 1:
+                    raise UnitError(tr("Die Unsicherheit muss zwischen 0 und 100 % liegen."))
                 # Unsicherheit des Verhältnisses: beide Messungen quadratisch addiert.
                 result = age_from_ratio(chain, member, activity, head,
                                         (unc ** 2 + unc_head ** 2) ** 0.5, separated)
@@ -613,7 +646,11 @@ class ChainPanel(ttk.Frame):
             lines += [tr("ACHTUNG: {note}", note=note) for note in solution.chain.notes]
         else:
             lines = inverse_lines(last["result"], unit, last["measured_at"])
-        self.draw(self.figure)
+        try:
+            self.draw(self.figure)
+        except ValueError as exc:         # auch ChainError/UnitError: Text trotzdem zeigen
+            self.figure.clear()
+            self.app.error(exc)
         self.txt_result.configure(state="normal")
         self.txt_result.delete("1.0", "end")
         # Erkennungsmerkmale der Zeilen in der aktuellen Sprache
@@ -659,14 +696,14 @@ class ChainPanel(ttk.Frame):
             return self.app.error(tr("CSV-Export gibt es für die Vorwärtsrechnung – bitte zuerst „Töchter "
                                      "berechnen“."))
         path = filedialog.asksaveasfilename(
-            defaultextension=".csv", filetypes=[("CSV-Datei", "*.csv")],
+            defaultextension=".csv", filetypes=[(tr("CSV-Datei"), "*.csv")],
             initialfile=f"kette_{self.last['solution'].chain.head}.csv")
         if not path:
             return
-        unit = self.v_unit.get()
+        solution = self.last["solution"]
         try:
-            write_forward_csv(self.last["solution"], self.last["times"], path,
-                              self.last["reference"], unit if unit in ACTIVITY_UNITS else "Bq")
+            write_forward_csv(solution, self.last["times"], path, self.last["reference"],
+                              csv_unit(self.v_unit.get(), solution.activity(solution.chain.head, 0.0)))
         except OSError as exc:
             return self.app.error(exc)
         self.app.set_status(tr("CSV gespeichert: {path}", path=path))
@@ -677,8 +714,8 @@ class ChainPanel(ttk.Frame):
             return self.app.error(tr("Es gibt noch kein Diagramm zum Speichern."))
         path = filedialog.asksaveasfilename(
             defaultextension=".png",
-            filetypes=[("PNG-Bild", "*.png"), ("PDF", "*.pdf"), ("SVG", "*.svg")],
-            initialfile=f"kette_{self.v_head.get()}.png")
+            filetypes=[(tr("PNG-Bild"), "*.png"), ("PDF", "*.pdf"), ("SVG", "*.svg")],
+            initialfile=f"kette_{self._last_chain().head}.png")
         if not path:
             return
         try:

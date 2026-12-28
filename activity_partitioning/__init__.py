@@ -3,7 +3,7 @@
 Das Paket besteht aus
 
 * :mod:`~activity_partitioning.units` – Einheiten, Parsen und Formatieren
-* :mod:`~activity_partitioning.nuclides` – Nuklide und JSON-Datenbank
+* :mod:`~activity_partitioning.nuclides` – Nuklide aus der Nukliddatenbank NucDB
 * :mod:`~activity_partitioning.core` – Rechenkern (Zerfall, Pläne, Reichweite)
 * :mod:`~activity_partitioning.chains` – Zerfallsketten, Gleichgewicht, Rückrechnung
 * :mod:`~activity_partitioning.schedule` – Zeitpunkte und Serien
@@ -31,6 +31,11 @@ from .core import (
 from .nuclides import Nuclide, NuclideDB
 from .units import UnitError
 
+#: Programmversion.  Muss mit ``version`` in pyproject.toml übereinstimmen
+#: (geprüft in tests/test_fix_nuclides.py).  Bewusst nicht aus
+#: ``importlib.metadata``: bei einer editierbaren Installation bleiben deren
+#: Metadaten auf dem Stand der Installation stehen (veraltete Versionsnummer),
+#: und im gebauten Programm fehlen sie.
 __version__ = "2.1.0"
 
 __all__ = [

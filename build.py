@@ -17,12 +17,17 @@ funktioniert.
 
 Vorher einmalig:  pip install -e ".[build,docs]"
 Für das AppImage zusätzlich appimagetool (siehe Fehlermeldung bzw. docs/Build.md).
-Die Version steht nur in pyproject.toml.
+
+Die Version steht nur in pyproject.toml.  Das Programm liest sie zur Laufzeit
+aus den Paket-Metadaten (importlib.metadata); die werden deshalb mitgepackt
+(--copy-metadata), und vor dem Bau wird geprüft, dass die installierten
+Metadaten zur pyproject.toml passen (sonst: pip install -e . erneut).
 """
 
 from __future__ import annotations
 
 import argparse
+import importlib.metadata
 import os
 import shutil
 import subprocess
@@ -47,20 +52,24 @@ EXCLUDED = ("pytest", "scipy", "radioactivedecay", "pandas", "sympy", "networkx"
 
 # Dateien, die das Paket zur Laufzeit liest (Quelle relativ zum Paket -> Ziel).
 # Die Nukliddatenbank kommt aus dem Paket nucdb (siehe --collect-data unten),
-# _docs ist die gebaute HTML-Dokumentation (tools/build_docs.py).
+# _docs ist die gebaute HTML-Dokumentation (tools/build_docs.py).  Alle drei
+# sind Pflicht (check_data).
 DATA = ("locales", "resources", "_docs")
+
+#: Name der Distribution (pyproject.toml), deren Metadaten mitkommen.
+DISTRIBUTION = "activity-partitioning"
 
 #: Name der Kommandozeilen-Fassung unter Windows (TOOL-SPEC 12.4).
 CLI_NAME = "actpart-cli"
 
 # Windows: eine Analyse, zwei Programme, ein gemeinsamer Ordner.
 WINDOWS_SPEC = """# Von build.py erzeugt – nicht von Hand ändern.
-from PyInstaller.utils.hooks import collect_data_files, collect_submodules
+from PyInstaller.utils.hooks import collect_data_files, collect_submodules, copy_metadata
 
 a = Analysis(
     [{script!r}],
     pathex=[{root!r}],
-    datas={datas!r} + collect_data_files("nucdb"),
+    datas={datas!r} + collect_data_files("nucdb") + copy_metadata({distribution!r}),
     hiddenimports={hidden!r} + collect_submodules("activity_partitioning"),
     excludes={excludes!r},
 )
@@ -115,23 +124,48 @@ def find_appimagetool() -> str | None:
     return next((c for c in candidates if c and Path(c).is_file()), None)
 
 
+def check_installed_version() -> None:
+    """Die installierten Paket-Metadaten (die mitgepackt werden) müssen zur
+    Version in pyproject.toml passen – sonst zeigt das Programm eine alte Version."""
+    try:
+        installed = importlib.metadata.version(DISTRIBUTION)
+    except importlib.metadata.PackageNotFoundError:
+        installed = None
+    if installed != version():
+        fail(f"Installiert ist {DISTRIBUTION} {installed or '(gar nicht)'}, pyproject.toml "
+             f"sagt {version()}. Einmalig neu installieren: pip install -e \".[build,docs]\"")
+
+
 def build_docs() -> None:
     """Baut die HTML-Dokumentation nach activity_partitioning/_docs."""
     try:
+        import furo  # noqa: F401
         import myst_parser  # noqa: F401
         import sphinx  # noqa: F401
-    except ImportError:
-        fail('Sphinx fehlt für die Dokumentation. Einmalig: pip install -e ".[docs]" '
+    except ImportError as exc:
+        fail(f"{exc.name} fehlt für die Dokumentation. Einmalig: pip install -e \".[docs]\" "
              "(oder --ohne-doku)")
     print("\nDokumentation bauen …")
     if subprocess.run([sys.executable, str(ROOT / "tools" / "build_docs.py")]).returncode:
-        fail("Die Dokumentation ließ sich nicht bauen (Warnungen gelten als Fehler).")
+        fail("Die Dokumentation ließ sich nicht bauen (Ursache siehe oben; "
+             "Sphinx-Warnungen gelten als Fehler).")
 
 
-def data_folders() -> list[str]:
-    """--add-data-Paare (Quelle, Ziel) für die vorhandenen Datenordner."""
-    return [(str(PACKAGE / folder), f"activity_partitioning/{folder}") for folder in DATA
-            if (PACKAGE / folder).exists()]
+def data_folders() -> list[tuple[str, str]]:
+    """--add-data-Paare (Quelle, Ziel) für alle Datenordner (siehe check_data)."""
+    return [(str(PACKAGE / folder), f"activity_partitioning/{folder}") for folder in DATA]
+
+
+def check_data() -> None:
+    """Bricht ab, wenn ein Datenordner fehlt – nichts wird stillschweigend weggelassen."""
+    for folder in DATA:
+        if not (PACKAGE / folder).is_dir():
+            hint = (" – Dokumentation bauen (ohne --ohne-doku) oder python tools/build_docs.py"
+                    if folder == "_docs" else "")
+            fail(f"activity_partitioning/{folder} fehlt{hint}.")
+    if not (PACKAGE / "_docs" / "index.html").is_file():
+        fail("activity_partitioning/_docs ist unvollständig (index.html fehlt) – "
+             "Dokumentation neu bauen (ohne --ohne-doku).")
 
 
 def pyinstaller():
@@ -142,15 +176,20 @@ def pyinstaller():
     return PyInstaller.__main__
 
 
+def windows_spec(program: str) -> str:
+    """Inhalt der PyInstaller-Spec-Datei für Windows."""
+    return WINDOWS_SPEC.format(
+        script=str(PACKAGING / "start.py"), root=str(ROOT), datas=data_folders(),
+        distribution=DISTRIBUTION, hidden=list(HIDDEN), excludes=list(EXCLUDED),
+        app=APP_NAME, cli=CLI_NAME, icon=str(PACKAGING / f"{ICON_NAME}.ico"), folder=program)
+
+
 def run_pyinstaller_windows(program: str) -> Path:
     """Windows: Ordner mit ActivityPlanner.exe (GUI) und actpart-cli.exe."""
     run = pyinstaller()
     WORK.mkdir(parents=True, exist_ok=True)
     spec = WORK / "windows.spec"
-    spec.write_text(WINDOWS_SPEC.format(
-        script=str(PACKAGING / "start.py"), root=str(ROOT), datas=data_folders(),
-        hidden=list(HIDDEN), excludes=list(EXCLUDED), app=APP_NAME, cli=CLI_NAME,
-        icon=str(PACKAGING / f"{ICON_NAME}.ico"), folder=program), encoding="utf-8")
+    spec.write_text(windows_spec(program), encoding="utf-8")
     run.run([str(spec), "--noconfirm", "--clean", "--distpath", str(DIST),
              "--workpath", str(WORK)])
     folder = DIST / program
@@ -158,9 +197,8 @@ def run_pyinstaller_windows(program: str) -> Path:
     return folder
 
 
-def run_pyinstaller(program: str) -> None:
-    """Linux: ein Ordner (für das AppImage bzw. --ordner)."""
-    run = pyinstaller()
+def pyinstaller_arguments(program: str) -> list[str]:
+    """Linux: Argumente für PyInstaller (ein Ordner für das AppImage bzw. --ordner)."""
     icon = PACKAGING / f"{ICON_NAME}.png"
     arguments = [
         str(PACKAGING / "start.py"),
@@ -177,6 +215,8 @@ def run_pyinstaller(program: str) -> None:
         # NucDB: die Datenbank liegt als Paketdaten in nucdb/data/*.json und kommt
         # nur auf ausdrücklichen Wunsch mit (NUCDB-INTEGRATION 1.2)
         "--collect-data", "nucdb",
+        # Versionsnummer (importlib.metadata)
+        "--copy-metadata", DISTRIBUTION,
     ]
     for module in HIDDEN:
         arguments += ["--hidden-import", module]
@@ -184,31 +224,56 @@ def run_pyinstaller(program: str) -> None:
         arguments += ["--add-data", f"{source}{os.pathsep}{target}"]
     for module in EXCLUDED:
         arguments += ["--exclude-module", module]
-    run.run(arguments)
+    return arguments
+
+
+def run_pyinstaller(program: str) -> None:
+    """Linux: ein Ordner (für das AppImage bzw. --ordner)."""
+    pyinstaller().run(pyinstaller_arguments(program))
     shutil.copy(ROOT / "LICENSE", DIST / program / "LICENSE.txt")
 
 
-def self_test(command: list[str], environment: dict[str, str] | None = None) -> None:
-    """Startet das Ergebnis ohne Fenster mit --selftest."""
+def run_self_test(command: list[str],
+                  environment: dict[str, str] | None = None) -> tuple[int, str]:
+    """Startet das Ergebnis ohne Fenster mit --selftest; liefert Rückgabewert und Ausgabe."""
     print(f"\nSelbsttest: {' '.join(command)}")
     try:
-        result = subprocess.run([*command, "--selftest"], env=environment, timeout=300)
+        result = subprocess.run([*command, "--selftest"], env=environment, timeout=300,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, errors="replace")
     except subprocess.TimeoutExpired:
         fail("Der Selbsttest hängt.")
-    if result.returncode != 0:
-        fail(f"Der Selbsttest ist fehlgeschlagen (Rückgabewert {result.returncode}).")
+    print(result.stdout, end="")
+    return result.returncode, result.stdout
+
+
+def check_self_test(returncode: int, output: str, check_version: bool = True) -> None:
+    """Bricht ab, wenn der Selbsttest fehlschlug oder eine andere Version meldet."""
+    if returncode != 0:
+        fail(f"Der Selbsttest ist fehlgeschlagen (Rückgabewert {returncode}).")
+    # erste Zeile: "Selbsttest Aktivitäts-Planer <version> (Python …)"
+    if check_version and f" {version()} (Python " not in output:
+        fail(f"Der Selbsttest meldet nicht die Version {version()} aus pyproject.toml.")
+
+
+def self_test(command: list[str], environment: dict[str, str] | None = None,
+              check_version: bool = True) -> None:
+    """Selbsttest, der bei einem Fehler den Bau abbricht.
+
+    check_version=False für ActivityPlanner.exe: ein Programm ohne Konsole hat
+    nicht in jedem Fall eine Ausgabe; dort zählt nur der Rückgabewert.
+    """
+    check_self_test(*run_self_test(command, environment), check_version=check_version)
 
 
 def self_test_appimage(image: Path) -> None:
     """Erst normal über FUSE; ohne FUSE packt sich das AppImage selbst aus."""
-    print(f"\nSelbsttest: {image}")
-    try:
-        normal = subprocess.run([str(image), "--selftest"], timeout=300)
-    except subprocess.TimeoutExpired:
-        fail("Der Selbsttest hängt.")
-    if normal.returncode != 0:
+    returncode, output = run_self_test([str(image)])
+    if returncode != 0:
         print("Zweiter Versuch ohne FUSE (das AppImage entpackt sich dafür kurz).")
         self_test([str(image)], {**os.environ, "APPIMAGE_EXTRACT_AND_RUN": "1"})
+    else:
+        check_self_test(returncode, output)
 
 
 def archive(folder: Path) -> Path:
@@ -272,8 +337,10 @@ def main() -> None:
                 "die Datei appimagetool-x86_64.AppImage nach packaging/ legen und ausführbar\n"
                 "machen (chmod +x), oder mit --ordner einen Ordner statt eines AppImage bauen."
             )
+    check_installed_version()
     if not args.ohne_doku:
         build_docs()
+    check_data()
 
     for old in DIST.glob(f"{program}*"):
         shutil.rmtree(old) if old.is_dir() else old.unlink()
@@ -282,6 +349,8 @@ def main() -> None:
         folder = run_pyinstaller_windows(program)
         if not args.ohne_test:
             self_test([str(folder / f"{CLI_NAME}.exe")])
+            # auch die Fassung ohne Konsole (eigene .exe, gleicher Startpunkt)
+            self_test([str(folder / f"{APP_NAME}.exe")], check_version=False)
         result = archive(folder)
     else:
         run_pyinstaller(program)

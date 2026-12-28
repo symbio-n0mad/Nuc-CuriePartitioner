@@ -22,11 +22,12 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import tkinter as tk
 from dataclasses import dataclass
 from tkinter import ttk
 
-from .i18n import N_, settings_path
+from .i18n import N_, settings_path, tr
 
 #: Wählbare Schemata: Schlüssel -> Beschriftung (übersetzt mit ``tr``).
 MODES = {"system": N_("System"), "light": N_("Hell"), "dark": N_("Dunkel")}
@@ -93,20 +94,57 @@ def saved_mode() -> str:
 
 
 def save_mode(mode: str) -> None:
-    """Speichert das Schema als Voreinstellung."""
+    """Speichert das Schema als Voreinstellung.
+
+    Die übrigen Einstellungen (Sprache, Nukliddatenbank) bleiben erhalten.
+    Eine vorhandene, aber unlesbare oder beschädigte Einstellungsdatei wird
+    nicht überschrieben (sonst gingen diese Einstellungen verloren).
+    Geschrieben wird über eine temporäre Datei, damit ein Abbruch keine
+    halbe Datei hinterlässt.
+
+    Raises:
+        ValueError: bei einem unbekannten Schema.
+        OSError: wenn die Einstellungsdatei nicht lesbar, beschädigt oder
+            nicht schreibbar ist.
+    """
     if mode not in MODES:
         raise ValueError(mode)
     path = settings_path()
-    data = {}
+    data: dict = {}
     try:
         with open(path, encoding="utf-8") as fh:
             data = json.load(fh)
-    except (OSError, ValueError):
-        pass
+    except FileNotFoundError:
+        data = {}
+    except (OSError, ValueError) as exc:
+        raise OSError(tr("Die Einstellungsdatei {path} ist nicht lesbar ({error}); sie wird nicht "
+                         "überschrieben.", path=path, error=exc)) from exc
+    if not isinstance(data, dict):
+        raise OSError(tr("Die Einstellungsdatei {path} hat ein unerwartetes Format; sie wird "
+                         "nicht überschrieben.", path=path))
     data["theme"] = mode
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as fh:
-        json.dump(data, fh, indent=2)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, indent=2)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _gsettings(key: str) -> str:
+    """Wert eines GNOME-Schlüssels (``org.gnome.desktop.interface``); leer, wenn unbekannt."""
+    try:
+        out = subprocess.run(["gsettings", "get", "org.gnome.desktop.interface", key],
+                             capture_output=True, text=True, timeout=2)
+    except (OSError, subprocess.SubprocessError):
+        return ""                        # kein gsettings (z. B. KDE): nächste Quelle prüfen
+    return out.stdout if out.returncode == 0 else ""
 
 
 def system_prefers_dark() -> bool:
@@ -126,11 +164,10 @@ def system_prefers_dark() -> bool:
         if gtk:
             return "dark" in gtk.lower()
         for key in ("color-scheme", "gtk-theme"):
-            out = subprocess.run(["gsettings", "get", "org.gnome.desktop.interface", key],
-                                 capture_output=True, text=True, timeout=2)
-            if out.returncode == 0 and "dark" in out.stdout.lower():
+            if "dark" in _gsettings(key).lower():
                 return True
-        kde = os.path.expanduser("~/.config/kdeglobals")
+        config = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+        kde = os.path.join(config, "kdeglobals")
         if os.path.exists(kde):
             with open(kde, encoding="utf-8", errors="replace") as fh:
                 for line in fh:

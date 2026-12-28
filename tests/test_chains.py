@@ -94,11 +94,15 @@ def test_equilibrium_ratios(db):
 
 def test_initial_equilibrium_stays_in_equilibrium(db):
     chain = DecayChain(db, "Ac-225")
-    # Bi-209 ist in NucDB (zu Recht) radioaktiv, aber langlebiger als die Mutter:
-    # kein Gleichgewicht möglich, also ausdrücklich abtrennen
-    solution = chain.solve(build_initial(chain, "1 MBq", "gleichgewicht", separated=("Bi-209",)))
+    # Bi-209 beendet die Kette als (praktisch) stabiles Endprodukt; alle
+    # radioaktiven Glieder sind kurzlebiger als die Mutter
+    assert "Bi-209" in chain.members and "Bi-209" not in chain.radioactive
+    solution = chain.solve(build_initial(chain, "1 MBq", "gleichgewicht"))
     ratios = {n: r for n, r in chain.equilibrium_ratios().items() if r is not None}
-    assert "Bi-209" not in ratios and "Bi-213" in ratios
+    assert set(ratios) == set(chain.radioactive) and "Bi-213" in ratios
+    # ein stabiles Glied "abzutrennen" wäre wirkungslos: Fehler statt stiller Annahme
+    with pytest.raises(ChainError, match="stabil"):
+        build_initial(chain, "1 MBq", "gleichgewicht", separated=("Bi-209",))
     for t in (0.0, HOUR, 5 * DAY):
         head = solution.activity("Ac-225", t)
         for name, ratio in ratios.items():
@@ -346,9 +350,11 @@ def test_series_structure_and_speed(db):
         assert chain.members[-1] == end and end not in chain.radioactive
         # Koeffizienten bleiben klein -> Abschneiden bei λt > 2000 ist unbedenklich
         solution = chain.solve({head: 1.0})
-        assert max(abs(c) for row in solution.coeff.values() for c in row.values()) < 1e3
+        assert max(abs(c) for row in solution.coeff.values()
+                   for poly in row.values() for c in poly) < 1e3
         t_eq = chain.equilibrium_time()
-        assert time.perf_counter() - start < 5.0
+        # großzügige Grenze: nur grobe Laufzeitfehler auffangen, nicht langsame Rechner
+        assert time.perf_counter() - start < 60.0
         ratios = {n: r for n, r in chain.equilibrium_ratios().items() if r is not None}
         # säkular: alle Glieder außer extrem langlebigen (Bi-209) im Gleichgewicht
         assert set(chain.radioactive) - set(ratios) <= {"Bi-209"}

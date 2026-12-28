@@ -10,11 +10,11 @@ from .i18n import tr
 
 import csv
 import math
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Sequence
 
-from .chains import ChainSolution, DecayChain, InverseResult
-from .schedule import display_format, format_offset, format_timepoint
+from .chains import ChainError, ChainSolution, DecayChain, InverseResult
+from .schedule import display_format, format_offset, format_timepoint, shift_datetime
 from .units import (
     ACTIVITY_UNITS, N_A, fmt_number, format_activity, format_amount, format_duration,
     format_mass, format_molar_mass,
@@ -36,8 +36,9 @@ def chain_lines(chain: DecayChain) -> list[str]:
         if t_eq is not None:
             lines.append(tr("  aus reiner Mutter auf 1 % eingestellt nach {duration}", duration=format_duration(t_eq)))
     if without:
-        lines.append(tr("Kein Gleichgewicht mit {head}: {v} (langlebiger als die Mutter – reichert "
-                        "sich an).", head=chain.head, v=', '.join(without)))
+        lines.append(tr("Kein Gleichgewicht mit {head}: {v} (ein Glied auf dem Weg ist mindestens "
+                        "so langlebig wie die Mutter – reichert sich an).", head=chain.head,
+                        v=', '.join(without)))
     lines += [tr("Hinweis: {note}", note=note) for note in chain.notes]
     return lines
 
@@ -86,11 +87,33 @@ def molar_mass_lines(chain: DecayChain) -> list[str]:
     return lines
 
 
-def write_forward_csv(solution: ChainSolution, times: Sequence[float], path: str,
-                      reference: datetime | None = None, unit: str = "Bq") -> None:
-    """Schreibt Aktivitäten und Stoffmengen aller Glieder als CSV (Semikolon-getrennt)."""
+def csv_unit(unit: str | None) -> str:
+    """Feste Einheit der CSV-Zahlenspalten zu einer Anzeige-Einheit.
+
+    Automatische Präfixwahl (``"Bq*"``, ``"Ci*"``) gibt es in einer Spalte
+    nicht; verwendet wird dann die Grundeinheit derselben Familie (Bq bzw. Ci).
+
+    Raises:
+        ChainError: bei einer unbekannten Einheit.
+    """
+    if unit in (None, "", "Bq*"):
+        return "Bq"
+    if unit == "Ci*":
+        return "Ci"
     if unit not in ACTIVITY_UNITS:
-        unit = "Bq"
+        raise ChainError(tr("Unbekannte Aktivitätseinheit '{unit}'.", unit=unit))
+    return unit
+
+
+def write_forward_csv(solution: ChainSolution, times: Sequence[float], path: str,
+                      reference: datetime | None = None, unit: str | None = "Bq") -> None:
+    """Schreibt Aktivitäten und Stoffmengen aller Glieder als CSV (Semikolon-getrennt).
+
+    Args:
+        unit: Aktivitätseinheit der Zahlenspalten; ``"Bq*"``/``"Ci*"`` werden
+            zu Bq bzw. Ci (siehe :func:`csv_unit`).
+    """
+    unit = csv_unit(unit)
     f = ACTIVITY_UNITS[unit]
     chain = solution.chain
 
@@ -161,8 +184,10 @@ def inverse_lines(result: InverseResult, unit: str | None = None,
             if unc:
                 lines.append(tr("  Bereich aus der Messunsicherheit: {span}", span=_span(e.low, e.high)))
             if measured_at is not None:
+                start = shift_datetime(measured_at, -e.time)
                 lines.append(tr("  Zeitpunkt 0 (Abtrennung): ")
-                             + (measured_at - timedelta(seconds=e.time)).strftime(display_format()))
+                             + (start.strftime(display_format()) if start is not None
+                                else tr("vor dem Jahr 1 (nicht als Datum darstellbar)")))
             lines.append(tr("  Mutter {head} zum Zeitpunkt 0: {activity}", head=chain.head, activity=format_activity(e.head_initial, unit)))
             lines.append(tr("  Aktivitäten zum Messzeitpunkt:"))
             lines += activity_block(e.activities, "    ")
@@ -184,7 +209,7 @@ def assumption_lines(texts: Sequence[str]) -> list[str]:
 
 
 __all__ = ["chain_lines", "forward_tables", "forward_mass_rows", "molar_mass_lines",
-           "write_forward_csv", "inverse_lines", "assumption_lines", "format_offset"]
+           "csv_unit", "write_forward_csv", "inverse_lines", "assumption_lines", "format_offset"]
 
 
 def portion_daughter_table(data, reference: datetime | None = None,

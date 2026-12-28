@@ -91,53 +91,62 @@ def test_argv_normalization():
         ["--sprache", "de", "rueckrechnung", "--gemessen", "Y-90=1 Bq"]
 
 
+#: (Argumente, erwarteter Rückgabewert): 0 = gelungen, 1 = Plan nicht erfüllbar,
+#: 2 = Eingabefehler.  --help endet mit SystemExit(0).
 ENGLISH_RUNS = [
-    ["--help"],
-    ["split", "--help"], ["runs", "--help"], ["plan", "--help"], ["required", "--help"],
-    ["decay", "--help"], ["chain", "--help"], ["daughters", "--help"], ["back-calc", "--help"],
-    ["nuclides"],
-    ["decay", "-n", "P-32", "-m", "37 MBq", "-r", "2026-11-10", "--at", "14 d", "2026-12-24",
-     "--until", "1 MBq"],
-    ["decay", "-n", "P-32", "-m", "37 MBq"],
-    ["split", "-n", "P-32", "-m", "37 MBq", "-V", "100 µL", "--interval", "7 d", "--count", "4"],
-    ["runs", "-n", "S-35", "-m", "5 MBq", "--each", "100 kBq", "--interval", "7 d", "--max", "3"],
-    ["plan", "-n", "P-32", "-m", "10 MBq", "--withdraw", "0=5 MBq", "7 d=5 MBq"],
-    ["plan", "-n", "Sr-90", "-m", "37 kBq", "--share", "0", "30 d=2", "--reserve", "1 kBq",
-     "--daughters", "equilibrium"],
-    ["required", "-n", "P-32", "--interval", "7 d", "--count", "3", "--each", "1 MBq"],
-    ["chain", "-n", "U-235"],
-    ["daughters", "-n", "Mo-99", "-m", "1 GBq", "--at", "6 h", "24 h"],
-    ["daughters", "-n", "U-238", "-m", "1 Bq", "--initial", "equilibrium", "--separated",
-     "from Th-230", "--at", "1e4 a"],
-    ["back-calc", "-n", "Mo-99", "--measured", "Tc-99m=550 MBq", "--parent", "900 MBq",
-     "--uncertainty", "5", "--measured-at", "2026-11-10 12:00"],
-    ["back-calc", "-n", "Mo-99", "--measured", "Tc-99m=550 MBq", "--parent-initial", "1 GBq",
-     "--uncertainty", "5"],
-    ["back-calc", "-n", "Ac-225", "--measured", "Bi-213=1 MBq", "--equilibrium"],
-    ["back-calc", "-n", "U-238", "--measured", "Th-230=0.5 Bq", "--parent", "1 Bq",
-     "--separated", "Th", "--uncertainty", "2"],
-    ["back-calc", "-n", "Mo-99", "--measured", "Tc-99m=2 GBq", "--parent-initial", "1 GBq"],
-    ["split", "-n", "P-32", "-m", "50 µg", "--specific-activity", "10 GBq/mg", "--interval",
-     "7 d", "--count", "3"],
-    ["decay", "-n", "U-238", "-m", "1 g", "--molar-mass", "238.05", "--at", "1 a"],
-    ["daughters", "-n", "U-238", "-m", "1 g", "--molar-mass", "U-238=238.05", "--at", "1e4 a"],
-    ["chain", "-n", "Np-237"],
-    ["split", "-n", "P-32", "-m", "1,500 MBq", "--times", "0"],              # Fehlerfall
-    ["plan", "-n", "Xx-1", "-m", "1 MBq", "--withdraw", "0=1 MBq"],          # Fehlerfall
+    (["--help"], 0),
+    (["split", "--help"], 0), (["runs", "--help"], 0), (["plan", "--help"], 0),
+    (["required", "--help"], 0), (["decay", "--help"], 0), (["chain", "--help"], 0),
+    (["daughters", "--help"], 0), (["back-calc", "--help"], 0),
+    (["nuclides"], 0),
+    (["decay", "-n", "P-32", "-m", "37 MBq", "-r", "2026-11-10", "--at", "14 d", "2026-12-24",
+      "--until", "1 MBq"], 0),
+    (["decay", "-n", "P-32", "-m", "37 MBq"], 0),
+    (["split", "-n", "P-32", "-m", "37 MBq", "-V", "100 µL", "--interval", "7 d", "--count",
+      "4"], 0),
+    (["runs", "-n", "S-35", "-m", "5 MBq", "--each", "100 kBq", "--interval", "7 d", "--max",
+      "3"], 0),
+    (["plan", "-n", "P-32", "-m", "10 MBq", "--withdraw", "0=5 MBq", "7 d=5 MBq"], 1),
+    (["plan", "-n", "Sr-90", "-m", "37 kBq", "--share", "0", "30 d=2", "--reserve", "1 kBq",
+      "--daughters", "equilibrium"], 0),
+    (["required", "-n", "P-32", "--interval", "7 d", "--count", "3", "--each", "1 MBq"], 0),
+    (["chain", "-n", "U-235"], 0),
+    (["daughters", "-n", "Mo-99", "-m", "1 GBq", "--at", "6 h", "24 h"], 0),
+    (["daughters", "-n", "U-238", "-m", "1 Bq", "--initial", "equilibrium", "--separated",
+      "from Th-230", "--at", "1e4 a"], 0),
+    (["back-calc", "-n", "Mo-99", "--measured", "Tc-99m=550 MBq", "--parent", "900 MBq",
+      "--uncertainty", "5", "--measured-at", "2026-11-10 12:00"], 0),
+    (["back-calc", "-n", "Mo-99", "--measured", "Tc-99m=550 MBq", "--parent-initial", "1 GBq",
+      "--uncertainty", "5"], 0),
+    (["back-calc", "-n", "Ac-225", "--measured", "Bi-213=1 MBq", "--equilibrium"], 0),
+    (["back-calc", "-n", "U-238", "--measured", "Th-230=0.5 Bq", "--parent", "1 Bq",
+      "--separated", "Th", "--uncertainty", "2"], 0),
+    # Messwert über dem Möglichen: keine Lösung, Rückgabewert 1
+    (["back-calc", "-n", "Mo-99", "--measured", "Tc-99m=2 GBq", "--parent-initial", "1 GBq"], 1),
+    (["split", "-n", "P-32", "-m", "50 µg", "--specific-activity", "10 GBq/mg", "--interval",
+      "7 d", "--count", "3"], 0),
+    (["decay", "-n", "U-238", "-m", "1 g", "--molar-mass", "238.05", "--at", "1 a"], 0),
+    (["daughters", "-n", "U-238", "-m", "1 g", "--molar-mass", "U-238=238.05", "--at",
+      "1e4 a"], 0),
+    (["chain", "-n", "Np-237"], 0),
+    (["split", "-n", "P-32", "-m", "1,500 MBq", "--times", "0"], 2),              # Fehlerfall
+    (["plan", "-n", "Xx-1", "-m", "1 MBq", "--withdraw", "0=1 MBq"], 2),          # Fehlerfall
 ]
 
 
-@pytest.mark.parametrize("argv", ENGLISH_RUNS, ids=lambda a: " ".join(a)[:40])
-def test_english_cli_has_no_german(capsys, argv):
+@pytest.mark.parametrize("argv, expected", ENGLISH_RUNS,
+                         ids=[" ".join(argv)[:40] for argv, _ in ENGLISH_RUNS])
+def test_english_cli_has_no_german(capsys, argv, expected):
     try:
-        cli(["--lang", "en"] + argv)
-    except SystemExit:                       # --help
-        pass
+        code = cli(["--lang", "en"] + argv)
+    except SystemExit as exc:                # --help (und nur dort)
+        code = exc.code
+        assert "--help" in argv, f"unerwartetes SystemExit({code})"
+    assert code == expected
     out = capsys.readouterr()
     text = out.out + out.err
     assert text.strip()
-    leftovers = [line for line in text.splitlines() if GERMAN.search(line)
-                 and "nicht in der Kette / not in chain" not in line]
+    leftovers = [line for line in text.splitlines() if GERMAN.search(line)]
     assert not leftovers, leftovers
 
 

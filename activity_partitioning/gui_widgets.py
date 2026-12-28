@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import math
 import tkinter as tk
+from datetime import datetime
 from tkinter import ttk
 from typing import Callable
 
-from .i18n import tr
+from .i18n import date_format, tr
 from .nuclides import NuclideDB, canonical_name
+from .schedule import display_format, parse_timepoint, shift_datetime
+from .units import (
+    ACTIVITY_UNITS, UnitError, activity_family, best_unit, fmt_number, parse_number,
+)
 
 #: Tasten, bei denen die Liste nicht neu gefiltert wird (Navigation im Feld).
 _NAVIGATION = {"Up", "Down", "Left", "Right", "Home", "End", "Return", "KP_Enter", "Tab",
@@ -96,6 +102,7 @@ class NuclideCombobox(ttk.Combobox):
         name = canonical_name(text)
         if name != text:
             self._variable.set(name)
+            self.icursor("end")             # Schreibmarke ans Ende des neuen Texts
         if name != self._committed:
             self._committed = name
             if self._on_change is not None:
@@ -175,25 +182,141 @@ class NuclidePicker(ttk.Frame):
         self.combo.refresh()
         self.commit()
 
-    def require(self) -> str:
-        """Kanonischer Name des gewählten Nuklids – für Berechnungen.
+    def lookup(self) -> str:
+        """Kanonischer Name des Nuklids im Feld, **ohne** den Text zu verändern.
+
+        Für Vorschauen, die bei jedem Tastendruck laufen: Das Feld wird hier
+        nicht umgeschrieben (das geschieht erst nach einer Tipp-Pause, mit
+        Enter oder beim Verlassen des Felds), sonst würde z. B. „t“ beim
+        Eintippen von „Tc-99m“ sofort zu „H-3“.
 
         Raises:
             KeyError: mit verständlicher Meldung, wenn der Text kein bekanntes
                 Nuklid ist.
         """
-        if not self.commit():
-            text = self.variable.get().strip()
-            if not text:
-                raise KeyError(tr("Bitte ein Nuklid wählen: Namen eintippen (z. B. P-32) oder "
-                                  "„Auswählen …“."))
+        text = self.variable.get().strip()
+        if not text:
+            raise KeyError(tr("Bitte ein Nuklid wählen: Namen eintippen (z. B. P-32) oder "
+                              "„Auswählen …“."))
+        if not self.combo.is_valid():
             raise KeyError(tr("„{text}“ ist kein Nuklid der Datenbank. Bitte den Namen prüfen "
                               "(z. B. P-32, 32p, Tc-99m), aus der Liste (↓) oder über "
                               "„Auswählen …“ wählen.", text=text))
-        return canonical_name(self.variable.get())
+        return canonical_name(text)
+
+    def require(self) -> str:
+        """Kanonischer Name des gewählten Nuklids – für Berechnungen.
+
+        Übernimmt den Text dabei (kanonische Schreibweise im Feld).
+
+        Raises:
+            KeyError: mit verständlicher Meldung, wenn der Text kein bekanntes
+                Nuklid ist.
+        """
+        try:
+            name = self.lookup()
+        except KeyError:
+            self.update_mark()
+            raise
+        self.commit()
+        return name
 
     def browse(self) -> None:
         """Öffnet die durchsuchbare Nuklidliste zum Auswählen."""
         from .gui_nuclides import NuclideDialog
         NuclideDialog(self.app, pick=self.set, purpose=self.purpose,
                       initial=self.variable.get())
+
+
+# --------------------------------------------------------------------------
+# Hilfsfunktionen für Eingabefelder (ohne Tk, daher auch ohne Display testbar)
+# --------------------------------------------------------------------------
+
+def read_count(text: str, what: str, maximum: int) -> int:
+    """Liest eine Anzahl: ganze Zahl von 1 bis ``maximum``.
+
+    Args:
+        text: Eingabe (``"4"``, ``"1e2"``).
+        what: Bezeichnung des Felds für die Fehlermeldung (bereits übersetzt).
+        maximum: Größter zulässiger Wert.
+
+    Raises:
+        UnitError: bei keiner, keiner ganzen oder einer zu kleinen/großen Zahl
+            (statt stillschweigend abzuschneiden).
+    """
+    value = parse_number(text)
+    if not (math.isfinite(value) and value == int(value) and 1 <= value <= maximum):
+        raise UnitError(tr("„{what}“ muss eine ganze Zahl von 1 bis {max} sein.",
+                           what=what, max=maximum))
+    return int(value)
+
+
+def number_text(value: float) -> str:
+    """Zahl als Eingabetext in der aktuellen Sprache – ohne Genauigkeitsverlust.
+
+    15 signifikante Stellen, Dezimalzeichen der Sprache, keine
+    Tausendertrennzeichen; :func:`~activity_partitioning.units.parse_number`
+    liest den Text in jeder Sprache eindeutig zurück.
+    """
+    return fmt_number(value, 15)
+
+
+def span_text(seconds: float) -> str:
+    """Zeitspanne als Eingabetext, z. B. ``"1 d 3 h"`` oder ``"-2 d -6 h"``.
+
+    Ganzzahlige Tage, Stunden und Minuten, dazu Sekunden (auf 1 µs gerundet)
+    im Dezimalzeichen der Sprache.  :func:`~activity_partitioning.units.parse_duration`
+    liest den Text zurück; er ist eindeutig (kein „1.125 d“, das im
+    Deutschen als Tausendergruppierung gälte).  Bei negativen Spannen trägt
+    jeder Teil das Vorzeichen, weil die Teile einzeln addiert werden.
+    """
+    if not math.isfinite(seconds):
+        raise UnitError(tr("Die Zeitspanne ist zu groß."))
+    micro = round(abs(seconds) * 1_000_000)
+    if micro == 0:
+        return "0"
+    sign = "-" if seconds < 0 else ""
+    days, micro = divmod(micro, 86_400_000_000)
+    hours, micro = divmod(micro, 3_600_000_000)
+    minutes, micro = divmod(micro, 60_000_000)
+    parts = [f"{sign}{value} {unit}" for value, unit in
+             ((days, "d"), (hours, "h"), (minutes, "min")) if value]
+    if micro:
+        parts.append(f"{sign}{fmt_number(micro / 1_000_000, 12)} s")
+    return " ".join(parts)
+
+
+def timepoint_text(t: float, reference: datetime | None) -> str:
+    """Zeitpunkt als Eingabetext für eine Planzeile – so, dass er genau ``t`` ergibt.
+
+    Mit Referenzdatum wird ein Kalenderdatum gespeichert (bleibt gültig, wenn
+    das Referenzdatum später geändert wird), mit Sekunden, wenn nötig.  Lässt
+    sich ``t`` so nicht exakt ausdrücken (Bruchteile von Sekunden, Datum
+    außerhalb des Kalenders, doppelte Stunde bei der Zeitumstellung), wird
+    eine Zeitspanne gespeichert.  Ohne Referenzdatum immer eine Zeitspanne.
+    """
+    if reference is not None and abs(t - round(t)) < 1e-6:
+        moment = shift_datetime(reference, t)
+        if moment is not None and 1 <= moment.year <= 9999:
+            fmt = display_format() if moment.second == 0 else date_format(seconds=True)
+            text = moment.strftime(fmt)
+            try:
+                if abs(parse_timepoint(text, reference) - t) < 1e-3:
+                    return text
+            except (UnitError, OverflowError, ValueError):
+                pass
+    return span_text(t)
+
+
+def csv_unit(unit: str, activity: float) -> str:
+    """Feste Aktivitätseinheit für den CSV-Export zur angezeigten Einheit.
+
+    Eine CSV-Spalte braucht eine einzige Einheit: ``"Bq*"`` wird zu Bq,
+    ``"Ci*"`` zur passenden Ci-Einheit für ``activity`` (z. B. mCi), feste
+    Einheiten bleiben.
+    """
+    if unit in ACTIVITY_UNITS:
+        return unit
+    if unit == "Ci*":
+        return best_unit(activity, activity_family("Ci"), ACTIVITY_UNITS)
+    return "Bq"

@@ -126,9 +126,9 @@ def test_reload_if_changed(overlay_db, tmp_path):
     other = NuclideDB(overlay=tmp_path / "overlay")
     assert not overlay_db.reload_if_changed()
     other.save_user_nuclide("Fe-80", half_life="1 h", decays=[("Pb-206", 1.0)])
-    assert "Fe-80" not in overlay_db.user_entries() or overlay_db.reload_if_changed() is not None
-    overlay_db.reload_if_changed()
-    assert "Fe-80" in overlay_db
+    assert overlay_db.reload_if_changed() is True         # Änderung des anderen erkannt
+    assert "Fe-80" in overlay_db and "Fe-80" in overlay_db.user_entries()
+    assert not overlay_db.reload_if_changed()
 
 
 def test_database_setting(tmp_path):

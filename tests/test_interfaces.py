@@ -27,7 +27,6 @@ DAY = 86400.0
     ("2 nM", "amount", 2e-9, "volume"),
     ("5 pmol/µL", "amount", 5e-6, "volume"),
     ("50 Ci/mmol", "activity", 50 * 3.7e10 / 1e-3, "amount"),
-    ("10 mbq", "activity", 1e7, None),          # Großschreibung wird toleriert, wenn eindeutig
 ])
 def test_parse_quantity(text, kind, value, per):
     q = parse_quantity(text)
@@ -36,7 +35,8 @@ def test_parse_quantity(text, kind, value, per):
 
 
 def test_parse_errors():
-    for bad in ("100", "abc", "5 Foo", "5 kBq/Foo"):
+    # "mbq": Groß-/Kleinschreibung entscheidet über den Präfix (Milli/Mega) – nicht raten
+    for bad in ("100", "abc", "5 Foo", "5 kBq/Foo", "10 mbq"):
         with pytest.raises(UnitError):
             parse_quantity(bad)
     with pytest.raises(UnitError):

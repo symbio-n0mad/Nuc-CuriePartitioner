@@ -29,6 +29,7 @@ from .i18n import tr
 from .cli_names import HelpFormatter, add, check_target, command
 
 import argparse
+import os
 import sys
 from datetime import datetime
 
@@ -39,16 +40,20 @@ from .core import (
 )
 from .chain_report import portion_daughter_lines
 from .chains import ChainError, DecayChain, portion_daughters, state_key
-from .cli_names import install_argparse_translations, language_from_argv, normalize_argv
+from .cli_names import (
+    install_argparse_translations, language_first, language_from_argv, normalize_argv, option,
+)
 from .i18n import set_language
 from .cli_chains import register as register_chain_commands
 from .migration import legacy_files, migration_message
 from .nuclides import NuclideDBError, format_decays, shared_database
-from .report import format_table, table_headers, stock_lines, summary_lines, table_rows, write_csv
+from .report import (
+    format_table, table_headers, stock_lines, summary_lines, table_rows, write_csv, write_decay_csv,
+)
 from .schedule import format_timepoint, parse_datetime, parse_timepoint, regular_times
 from .units import (
-    UnitError, fmt_number, format_activity, format_duration, parse_activity, parse_duration, parse_number,
-    parse_molar_mass, parse_specific_activity, parse_volume,
+    UnitError, activity_unit, fmt_number, format_activity, format_duration, parse_activity,
+    parse_duration, parse_number, parse_molar_mass, parse_specific_activity, parse_volume,
 )
 
 
@@ -88,7 +93,7 @@ def _series_options() -> argparse.ArgumentParser:
     """Optionen für regelmäßige Zeitpunkte."""
     p = argparse.ArgumentParser(add_help=False)
     g = p.add_argument_group(tr("Regelmäßige Zeitpunkte"))
-    add(g, "--start", default="0",
+    add(g, "--start",
                    help=tr("erster Zeitpunkt: Zeitspanne nach Referenz ('3 d') oder Datum (Standard: 0 = "
                            "Referenzzeitpunkt)"))
     add(g, "--intervall", help=tr("Abstand der Zeitpunkte, z. B. '7 d' oder '12 h'"))
@@ -153,15 +158,23 @@ def _stock(args) -> Stock:
     )
 
 
+def _warn_unused(name: str) -> None:
+    """Hinweis auf eine Option, die ohne Serie (``--intervall/--anzahl``) wirkungslos ist."""
+    print(tr("Hinweis: {option} wird ohne {interval}/{count} nicht verwendet.", option=option(name),
+             interval=option("--intervall"), count=option("--anzahl")), file=sys.stderr)
+
+
 def _series(args, reference) -> list[float]:
     """Regelmäßige Zeitpunkte aus ``--start/--intervall/--anzahl`` (leer, wenn nicht benutzt)."""
     if args.anzahl is None and args.intervall is None:
+        if args.start is not None:
+            _warn_unused("--start")
         return []
     if args.anzahl is None:
         raise UnitError(tr("Für eine Serie wird --anzahl benötigt."))
     if args.anzahl > 1 and args.intervall is None:
         raise UnitError(tr("Für eine Serie mit mehreren Zeitpunkten wird --intervall benötigt."))
-    start = parse_timepoint(args.start, reference)
+    start = parse_timepoint(args.start or "0", reference)
     interval = parse_duration(args.intervall) if args.intervall else 0.0
     return regular_times(start, interval, args.anzahl)
 
@@ -170,6 +183,30 @@ def _split_pair(text: str) -> tuple[str, str | None]:
     """Trennt ``"ZEIT=WERT"``; der Wert ist optional."""
     left, sep, right = text.partition("=")
     return left.strip(), (right.strip() if sep else None)
+
+
+def _plot_target(path: str) -> str:
+    """Prüft das Dateiformat für ``--plot``; ohne Endung wird ``.png`` angehängt.
+
+    So prüft ``--erzwingen`` die Datei, die wirklich geschrieben wird, und ein
+    unbekanntes Format fällt vor jeder Ausgabe auf.
+
+    Raises:
+        UnitError: bei einem Format, das matplotlib nicht schreiben kann.
+        PlanError: wenn matplotlib fehlt.
+    """
+    try:
+        from matplotlib.backend_bases import FigureCanvasBase
+    except ImportError:
+        raise PlanError(tr("Für Diagramme wird matplotlib benötigt (pip install matplotlib).")) from None
+    ext = os.path.splitext(path)[1]
+    if not ext:
+        return path + ".png"
+    formats = FigureCanvasBase.get_supported_filetypes()
+    if ext[1:].lower() not in formats:
+        raise UnitError(tr("Das Diagrammformat '{ext}' wird nicht unterstützt (möglich: {formats}).",
+                           ext=ext, formats=", ".join(sorted(formats))))
+    return path
 
 
 def _emit(result: PlanResult, args) -> None:
@@ -251,25 +288,40 @@ def cmd_zerfall(args) -> int:
     """Zerfallsrechner."""
     stock = _stock(args)
     unit = args.einheit
+    half = stock.nuclide.half_life_s
+    check_target(args.csv, args.erzwingen)
     check_target(args.plot, args.erzwingen)
+    # Eingaben zuerst prüfen, damit Fehler vor jeder Ausgabe kommen
+    nach = [(text, parse_timepoint(text, stock.reference)) for text in args.nach or []]
+    bis = [(text, time_to_activity(stock.activity, parse_activity(text), stock.lam))
+           for text in args.bis or []]
+    points: list[tuple[str, float]] = []          # für --csv: (Bezeichnung, Zeit)
     print("\n".join(stock_lines(stock, unit, args.molar_mass_note)))
     print()
-    if not args.nach and not args.bis:
+    if not nach and not bis:
         # Ohne Angabe: Übersicht über die ersten zehn Halbwertszeiten.
-        half = stock.nuclide.half_life_s
-        rows = [(f"{k} T½", format_timepoint(k * half, stock.reference),
-                 format_activity(stock.activity_at(k * half), unit),
-                 f"{fmt_number(100 * 0.5 ** k, 3)} %") for k in range(0, 11)]
+        points = [(f"{k} T½", k * half) for k in range(0, 11)]
+        rows = [(label, format_timepoint(t, stock.reference),
+                 format_activity(stock.activity_at(t), unit),
+                 f"{fmt_number(100 * 0.5 ** k, 3)} %") for k, (label, t) in enumerate(points)]
         print(format_table((tr("Halbwertszeiten"), tr("Zeitpunkt"), tr("Aktivität"), tr("Anteil an A₀")),
                            rows))
-    for text in args.nach or []:
-        t = parse_timepoint(text, stock.reference)
+    for text, t in nach:
+        points.append((text, t))
         percent = fmt_number(100 * stock.activity_at(t) / stock.activity)
         print(tr("Aktivität bei {timepoint} ({text}): {activity}  ({percent} % von A₀)", timepoint=format_timepoint(t, stock.reference), text=text, activity=format_activity(stock.activity_at(t), unit), percent=percent))
-    for text in args.bis or []:
-        t = time_to_activity(stock.activity, parse_activity(text), stock.lam)
+    for text, t in bis:
+        points.append((text, t))
+        if t < 0:
+            # Zielaktivität über A₀: der Zeitpunkt liegt vor der Referenz
+            when = tr(" – das war am {timepoint}", timepoint=format_timepoint(t, stock.reference)) if stock.reference else ""
+            print(tr("{text} lagen {duration} ({value} T½) vor dem Referenzzeitpunkt vor{when}.", text=text, duration=format_duration(-t), value=fmt_number(-t / half), when=when))
+            continue
         when = tr(" – das ist am {timepoint}", timepoint=format_timepoint(t, stock.reference)) if stock.reference else ""
-        print(tr("{text} werden nach {duration} ({value} T½) erreicht{when}.", text=text, duration=format_duration(t), value=fmt_number(t / stock.nuclide.half_life_s), when=when))
+        print(tr("{text} werden nach {duration} ({value} T½) erreicht{when}.", text=text, duration=format_duration(t), value=fmt_number(t / half), when=when))
+    if args.csv:
+        write_decay_csv(stock, points, args.csv, unit if not unit.endswith("*") else "Bq")
+        print(tr("\nCSV gespeichert: {csv}", csv=args.csv))
     if args.plot or args.zeigen:
         _plot(PlanResult(stock, ()), args)
     return 0
@@ -283,8 +335,9 @@ def cmd_aufteilen(args) -> int:
     if not times:
         raise UnitError(tr("Bitte Zeitpunkte angeben: --zeiten ... oder --intervall/--anzahl."))
     reserve = parse_activity(args.reserve) if args.reserve else 0.0
-    _emit(solve_plan(stock, [Request.share(t) for t in times], reserve), args)
-    return 0
+    result = solve_plan(stock, [Request.share(t) for t in times], reserve)
+    _emit(result, args)
+    return 0 if result.feasible else 1      # Exit-Code 1: Vorrat reicht nicht
 
 
 def cmd_reichweite(args) -> int:
@@ -301,8 +354,12 @@ def cmd_reichweite(args) -> int:
         limit=args.max,
     )
     _emit(result, args)
-    print(tr("\n=> Der Vorrat reicht für {n_served} Durchlauf/Durchläufe.", n_served=result.n_served))
-    return 0
+    if result.capped:
+        print(tr("\n=> Eingeplant sind {n_served} Durchläufe (Obergrenze erreicht) – der Vorrat "
+                 "reicht für weitere.", n_served=result.n_served))
+    else:
+        print(tr("\n=> Der Vorrat reicht für {n_served} Durchlauf/Durchläufe.", n_served=result.n_served))
+    return 0 if result.feasible else 1      # Exit-Code 1: nicht einmal der erste Durchlauf
 
 
 def _requests(args, reference) -> list[Request]:
@@ -310,16 +367,21 @@ def _requests(args, reference) -> list[Request]:
     requests: list[Request] = []
     for item in getattr(args, "entnahme", None) or []:
         time_text, value = _split_pair(item)
-        if value is None:
+        if not value:
             raise UnitError(tr("--entnahme '{item}': erwartet wird ZEIT=AKTIVITÄT, z. B. '7 d=100 kBq'.", item=item))
         requests.append(Request.fixed(parse_timepoint(time_text, reference), parse_activity(value)))
     for item in getattr(args, "anteil", None) or []:
         time_text, value = _split_pair(item)
-        weight = parse_number(value) if value else 1.0
+        if value == "":
+            raise UnitError(tr("--anteil '{item}': nach '=' fehlt das Gewicht (z. B. '21 d=2').",
+                               item=item))
+        weight = parse_number(value) if value is not None else 1.0
         requests.append(Request.share(parse_timepoint(time_text, reference), weight))
     series = _series(args, reference)
+    je = getattr(args, "je", None)
+    if je and not series:
+        _warn_unused("--je")
     if series:
-        je = getattr(args, "je", None)
         if je:
             activity = parse_activity(je)
             requests += [Request.fixed(t, activity) for t in series]
@@ -353,8 +415,9 @@ def cmd_bedarf(args) -> int:
              "{activity2})\n", name=nuclide.name, when=when, activity=format_activity(need, args.einheit), activity2=format_activity(need, 'Ci*')))
     molar_mass, args.molar_mass_note = _molar_mass(args, carrier_free=True)
     stock = Stock(nuclide, need, reference=reference, molar_mass=molar_mass)
-    _emit(solve_plan(stock, requests, reserve), args)
-    return 0
+    result = solve_plan(stock, requests, reserve)
+    _emit(result, args)
+    return 0 if result.feasible else 1
 
 
 def cmd_gui(args) -> int:
@@ -382,8 +445,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     add(parser, "--sprache", metavar="de|en",
-        help=tr("Sprache der Ausgabe: de oder en (Standard: gespeicherte Einstellung bzw. "
-                "Systemsprache)"))
+        help=tr("Sprache der Ausgabe: de oder en, auch hinter dem Befehl (Standard: "
+                "Umgebungsvariable ACTPART_LANG, sonst gespeicherte Einstellung, sonst en)"))
     sub = parser.add_subparsers(dest="befehl", metavar=tr("BEFEHL"))
 
     stock, series, output = _stock_options(), _series_options(), _output_options()
@@ -483,7 +546,7 @@ def main(argv: list[str] | None = None) -> int:
     (siehe :mod:`activity_partitioning.i18n`).  Befehle und Optionen werden
     in beiden Sprachen verstanden.
     """
-    argv = list(sys.argv[1:] if argv is None else argv)
+    argv = language_first(list(sys.argv[1:] if argv is None else argv))
     lang = language_from_argv(argv)
     try:
         set_language(lang)
@@ -503,13 +566,25 @@ def main(argv: list[str] | None = None) -> int:
     if not getattr(args, "func", None):
         return cmd_gui(args)
     try:
+        if getattr(args, "einheit", None) is not None:
+            args.einheit = activity_unit(args.einheit)
+        if getattr(args, "plot", None):
+            args.plot = _plot_target(args.plot)
         return args.func(args)
     except (UnitError, PlanError, ChainError, NuclideDBError, KeyError) as exc:
+        # KeyError: unbekanntes Nuklid (NuclideDB.get) – die Meldung steht in args[0]
         message = exc.args[0] if isinstance(exc, KeyError) and exc.args else str(exc)
         print(tr("Fehler: {message}", message=message), file=sys.stderr)
         return 2
     except OSError as exc:
         print(tr("Fehler: {exc}", exc=exc), file=sys.stderr)
+        return 2
+    except Exception as exc:        # Programmfehler: Meldung statt Traceback, nie Exit-Code 1
+        print(tr("Unerwarteter Fehler ({kind}): {exc}", kind=type(exc).__name__, exc=exc),
+              file=sys.stderr)
+        if os.environ.get("ACTPART_DEBUG"):
+            import traceback
+            traceback.print_exc()
         return 2
 
 

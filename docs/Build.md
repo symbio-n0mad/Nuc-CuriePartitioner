@@ -33,7 +33,14 @@ Einmalig:
 
 `build.py` baut vorher die HTML-Dokumentation (`tools/build_docs.py`; beim
 ersten Mal wird MathJax aus dem npm-Archiv geladen und die Prüfsumme
-geprüft). Mit `--ohne-doku` wird die vorhandene Doku unverändert mitgepackt.
+geprüft; ein abgebrochenes Auspacken wird beim nächsten Lauf erkannt und
+wiederholt). Mit `--ohne-doku` wird die vorhandene Doku unverändert
+mitgepackt; fehlt sie (`activity_partitioning/_docs`), bricht `build.py` ab.
+
+Vor dem Bau prüft `build.py`, dass die installierten Paket-Metadaten dieselbe
+Version wie `pyproject.toml` tragen (das Programm liest seine Versionsnummer
+daraus, die Metadaten werden mitgepackt). Nach einer Versionsänderung deshalb
+einmal `pip install -e ".[build,docs]"` wiederholen.
 
 Dazu `appimagetool`: die Datei `appimagetool-x86_64.AppImage` von
 <https://github.com/AppImage/appimagetool/releases> nach `packaging/` legen
@@ -76,6 +83,10 @@ darin zwei Programme, die sich dieselben Bibliotheken teilen:
 | `ActivityPlanner.exe` | Oberfläche, ohne Konsolenfenster |
 | `actpart-cli.exe` | Kommandozeile für `cmd`/PowerShell (ohne Argumente öffnet auch sie die Oberfläche) |
 
+`ActivityPlanner.exe` hat kein Konsolenfenster und könnte keine Ausgaben
+zeigen; mit Befehlen aufgerufen, zeigt es deshalb nur einen Hinweis auf
+`actpart-cli.exe` (Rückgabewert 2).
+
 Besonderheiten:
 
 * Ordner entpacken und `ActivityPlanner.exe` starten (z. B. eine
@@ -88,17 +99,21 @@ Besonderheiten:
   Informationen* → *Trotzdem ausführen*. Einzelne Virenscanner melden
   PyInstaller-Dateien gelegentlich fälschlich; abhilfe schafft nur eine
   Code-Signatur.
-* Der Selbsttest am Ende von `build.py` (mit `actpart-cli.exe`) zeigt, ob
-  alles Nötige im Paket gelandet ist.
+* Der Selbsttest am Ende von `build.py` startet beide Programme mit
+  `--selftest` und zeigt, ob alles Nötige im Paket gelandet ist (bei
+  `actpart-cli.exe` auch, ob die Versionsnummer stimmt).
 
 ## GitHub Actions
 
-`.github/workflows/tests.yml` führt bei jedem Push die Tests aus und baut die
-Dokumentation mit `-W`. `.github/workflows/build.yml` baut bei einem
-Versions-Tag (`v2.1.0`) oder von Hand das AppImage (auf Ubuntu 22.04 –
-ältere glibc, läuft damit auf mehr Distributionen) und das Windows-Zip
-(windows-latest), jeweils mit Selbsttest, und hängt beide an das
-GitHub-Release.
+`.github/workflows/tests.yml` führt bei jedem Push die Tests aus (Linux und
+Windows, jeweils Python 3.11 und 3.12) und baut die Dokumentation mit `-W`.
+`.github/workflows/build.yml` baut bei einem Versions-Tag (`v2.1.0`) oder
+von Hand das AppImage (auf Ubuntu 22.04 – ältere glibc, läuft damit auf mehr
+Distributionen) und das Windows-Zip (windows-latest), jeweils mit
+Selbsttest. Vorher prüft er, dass der Tag zur Version in `pyproject.toml`
+passt (Tag `v2.1.0` ↔ `version = "2.1.0"`). Erst wenn beide Plattformen
+gebaut sind, hängt ein eigener Schritt beide Dateien an das GitHub-Release –
+schlägt eine fehl, entsteht kein halbes Release.
 
 ## Variante: Ordner statt einer Datei
 

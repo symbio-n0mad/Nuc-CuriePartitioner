@@ -29,6 +29,7 @@ from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 
 from .core import MAX_EXPONENT, PlanResult
+from .schedule import shift_datetime
 from .units import (
     ACTIVITY_UNITS, TIME_UNITS, activity_family, best_time_unit, best_unit, format_activity,
 )
@@ -73,6 +74,69 @@ def light_colors():
 #: Bis zu so vielen Entnahmen wird jede einzelne beschriftet.
 MAX_LABELS = 14
 
+#: Jahre, die eine Datumsachse zeigen darf.  matplotlib kann nur die Jahre 1 bis
+#: 9999 darstellen; ein Jahr Abstand lässt Platz für Teilstriche am Rand.
+_DATE_YEARS = (2, 9998)
+
+
+def _date_mapping(reference, t_lo: float, t_hi: float):
+    """Abbildung Zeit (s seit ``reference``) <-> matplotlib-Datumszahl.
+
+    Die Datumsachse zeigt lokale Uhrzeiten wie die Tabellen; über eine
+    Sommer-/Winterzeitumstellung verschiebt sich die Uhrzeit gegenüber der
+    verstrichenen Zeit um eine Stunde (:func:`~activity_partitioning.schedule.shift_datetime`).
+
+    Returns:
+        ``(to_x, to_t)`` oder ``None``, wenn ein Zeitpunkt im Bereich
+        außerhalb der darstellbaren Jahre liegt.
+    """
+    if not t_hi > t_lo:
+        t_hi = t_lo + 1.0
+    ts = np.linspace(t_lo, t_hi, 801)
+    moments = [shift_datetime(reference, float(t)) for t in ts]
+    if any(m is None or not _DATE_YEARS[0] <= m.year <= _DATE_YEARS[1] for m in moments):
+        return None
+    x_ref = mdates.date2num(reference)
+    # Abweichung der Uhrzeit von der verstrichenen Zeit (Tage), stückweise linear
+    offsets = np.asarray(mdates.date2num(moments)) - (x_ref + ts / 86400.0)
+
+    def to_x(t):
+        t = np.asarray(t, dtype=float)
+        return x_ref + t / 86400.0 + np.interp(t, ts, offsets)
+
+    def to_t(x):
+        approx = (np.asarray(x, dtype=float) - x_ref) * 86400.0
+        return approx - np.interp(approx, ts, offsets) * 86400.0
+
+    return to_x, to_t
+
+
+def _time_axis(reference, t_lo: float, t_hi: float, rel_scale: float):
+    """Abbildung der Zeit auf die x-Achse: Datum (wenn möglich) oder relative Zeit.
+
+    Args:
+        reference: Kalenderzeitpunkt für ``t = 0`` oder ``None``.
+        t_lo, t_hi: Gezeigter Zeitbereich in s.
+        rel_scale: Sekunden je Achseneinheit der relativen Zeitachse.
+
+    Returns:
+        ``(to_x, to_t, use_dates)``.  Ohne Referenz oder außerhalb der Jahre
+        1 bis 9999 (lange Zeiträume langlebiger Nuklide) ist ``use_dates``
+        ``False`` und die Achse zeigt die Zeit seit dem Referenzzeitpunkt.
+    """
+    if reference is not None:
+        mapping = _date_mapping(reference, t_lo, t_hi)
+        if mapping is not None:
+            return mapping[0], mapping[1], True
+
+    def to_x(t):
+        return np.asarray(t, dtype=float) / rel_scale
+
+    def to_t(x):
+        return np.asarray(x, dtype=float) * rel_scale
+
+    return to_x, to_t, False
+
 
 def _resolve_units(unit: str | None, top_value: float) -> tuple[str, str]:
     """Bestimmt Haupt- und Zweiteinheit der Aktivitätsachse.
@@ -116,7 +180,8 @@ def plot_plan(
     lam = stock.lam
     half = stock.nuclide.half_life_s
     served = [w for w in result.withdrawals if w.ok]
-    failed = [w for w in result.withdrawals if not w.ok]
+    # Nicht gedeckte Anteile ohne Aktivität (0) haben auf der log-Achse keinen Platz.
+    failed = [w for w in result.withdrawals if not w.ok and (w.activity > 0 or not log)]
     times = [w.time for w in result.withdrawals]
 
     # ---- Zeitbereich -------------------------------------------------------
@@ -127,17 +192,10 @@ def plot_plan(
     t1 = min(t1, MAX_EXPONENT / lam)
 
     # ---- x-Koordinaten: Kalenderdatum oder relative Zeit --------------------
-    use_dates = stock.reference is not None
-    if use_dates:
-        x_ref = mdates.date2num(stock.reference)
-        x_scale = 86400.0                        # matplotlib-Datumszahlen sind Tage
-    else:
-        x_ref = 0.0
-        t_unit = best_time_unit(max(abs(t0), abs(t1)))
-        x_scale = TIME_UNITS[t_unit]
-
-    def to_x(t):
-        return x_ref + np.asarray(t, dtype=float) / x_scale
+    # Kleiner Rand links, damit Marker und Beschriftung bei t0 nicht abgeschnitten werden.
+    t_left = t0 - 0.04 * (t1 - t0)
+    t_unit = best_time_unit(max(abs(t0), abs(t1)))
+    to_x, to_t, use_dates = _time_axis(stock.reference, t_left, t1, TIME_UNITS[t_unit])
 
     # ---- Einheiten der Aktivitätsachse -------------------------------------
     top_value = stock.activity_at(t0)
@@ -195,7 +253,7 @@ def plot_plan(
 
     # ---- Beschriftung der Entnahmen ----------------------------------------
     if annotate and result.withdrawals:
-        rows = list(result.withdrawals)
+        rows = [w for w in result.withdrawals if w.ok or w in failed]
         if len(rows) > MAX_LABELS:
             rows = [rows[0], rows[-1]]       # sonst wird es unlesbar
         for w in rows:
@@ -218,13 +276,15 @@ def plot_plan(
 
     # ---- Achsen -------------------------------------------------------------
     ax.set_ylabel(tr("Aktivität / {primary}", primary=primary), color=COLOR_TEXT_2)
+    # Nicht gedeckte Wünsche können größer sein als der Vorrat – auch sie zeigen.
+    y_top = max([top_value] + [w.activity for w in failed]) / f1
+    headroom = 1.08 if y_top <= top_value / f1 else 1.15     # Platz für die Beschriftung
     if log:
         ax.set_yscale("log")
-        ax.set_ylim(floor, top_value / f1 * 1.6)
+        ax.set_ylim(floor, y_top * 1.6)
     else:
-        ax.set_ylim(0, top_value / f1 * 1.08)
-    # Kleiner Rand links, damit Marker und Beschriftung bei t0 nicht abgeschnitten werden.
-    ax.set_xlim(float(to_x(t0 - 0.04 * (t1 - t0))), float(to_x(t1)))
+        ax.set_ylim(0, y_top * headroom)
+    ax.set_xlim(float(to_x(t_left)), float(to_x(t1)))
 
     if use_dates:
         locator = mdates.AutoDateLocator(minticks=4, maxticks=8, interval_multiples=False)
@@ -251,9 +311,8 @@ def plot_plan(
     else:
         top_scale = None
     if top_scale:
-        k = x_scale / top_scale
         ax_t = ax.secondary_xaxis(
-            "top", functions=(lambda x: (x - x_ref) * k, lambda s: s / k + x_ref))
+            "top", functions=(lambda x: to_t(x) / top_scale, lambda s: to_x(s * top_scale)))
         ax_t.set_xlabel(top_label, color=COLOR_TEXT_2)
         ax_t.tick_params(colors=COLOR_TEXT_2, labelsize=9)
         ax_t.spines["top"].set_color(COLOR_GRID)
@@ -343,9 +402,12 @@ def auto_time_end(times, log_time: bool = False) -> float:
     """Ende der Zeitachse, wenn nur Zeitpunkte vorgegeben sind.
 
     Linear reichen 20 % Rand; auf der logarithmischen Achse wären das nur
-    0,08 Dekaden – dort wird bis zum Dreifachen gezeichnet.
+    0,08 Dekaden – dort wird bis zum Dreifachen gezeichnet.  Ohne Zeitpunkt
+    nach 0 ist das Ergebnis 0; :func:`plot_chain` nimmt dann den
+    Standardzeitraum der Kette.
     """
-    return (3.0 if log_time else 1.2) * max(times)
+    latest = max(times, default=0.0)
+    return (3.0 if log_time else 1.2) * latest if latest > 0 else 0.0
 
 
 def plot_chain(
@@ -366,7 +428,8 @@ def plot_chain(
 
     Args:
         solution: :class:`~activity_partitioning.chains.ChainSolution`.
-        t_end: Ende der Zeitachse in s (Beginn ist immer 0).
+        t_end: Ende der Zeitachse in s (Beginn ist immer 0); ohne positiven
+            Wert der Standardzeitraum der Kette.
         marks: Zeitpunkte (s), die als senkrechte Linien mit Punkten auf den
             Kurven hervorgehoben werden – z. B. die abgefragten Zeiten.
         spans: Unsicherheitsbereiche ``(von, bis)`` in s, als Band hinterlegt
@@ -389,6 +452,8 @@ def plot_chain(
         Die Figure.
     """
     chain = solution.chain
+    if not t_end > 0:
+        t_end = chain.default_horizon()     # sonst fiele die Zeitachse in sich zusammen
     styles = chain_styles(chain)
     wanted = default_plot_members(chain) if members is None else list(members)
     wanted += [name for name, _t, _a in measured]
@@ -412,15 +477,9 @@ def plot_chain(
     primary, secondary = _resolve_units(unit, top_value)
     f1, f2 = ACTIVITY_UNITS[primary], ACTIVITY_UNITS[secondary]
 
-    use_dates = reference is not None and not log_time
-    if use_dates:
-        x_ref, x_scale = mdates.date2num(reference), 86400.0
-    else:
-        t_unit = best_time_unit(t_end)
-        x_ref, x_scale = 0.0, TIME_UNITS[t_unit]
-
-    def to_x(t):
-        return x_ref + np.asarray(t, dtype=float) / x_scale
+    t_unit = best_time_unit(t_end)
+    to_x, to_t, use_dates = _time_axis(None if log_time else reference, t_start, t_end,
+                                       TIME_UNITS[t_unit])
 
     def visible(t: float) -> bool:
         return t_start <= t <= t_end and (t > 0 or not log_time)
@@ -494,9 +553,8 @@ def plot_chain(
             scale_name = max(daughters, key=lambda n: chain.nuclides[n].half_life_s)
             scale = chain.nuclides[scale_name].half_life_s
     if not log_time and 0.2 * scale <= t_end <= 500 * scale:
-        k = x_scale / scale
         ax_t = ax.secondary_xaxis(
-            "top", functions=(lambda x: (x - x_ref) * k, lambda s: s / k + x_ref))
+            "top", functions=(lambda x: to_t(x) / scale, lambda s: to_x(s * scale)))
         ax_t.set_xlabel(tr("Zeit / Halbwertszeiten von {scale_name}", scale_name=scale_name), color=COLOR_TEXT_2)
         ax_t.tick_params(colors=COLOR_TEXT_2, labelsize=9)
         ax_t.spines["top"].set_color(COLOR_GRID)
@@ -544,7 +602,8 @@ def plot_inverse(result, member: str, activity: float, fig: Figure | None = None
 
     * Altersbestimmung: Verlauf ab reiner Mutter für die erste Lösung, alle
       Lösungszeiten als senkrechte Linien, Unsicherheitsbereiche als Band und
-      der Messwert als Raute.
+      der Messwert als Raute – nur bei der ersten Lösung, denn nur zu ihr
+      gehören die gezeichnete Kurve und die Datumsachse.
     * Gleichgewicht: Einwachsen der Töchter aus reiner Mutter bis zum
       Gleichgewicht; markiert ist das Mindestalter.
 
@@ -555,7 +614,6 @@ def plot_inverse(result, member: str, activity: float, fig: Figure | None = None
         measured_at: Kalenderzeitpunkt der Messung (dann Datumsachse).
         members, log_time: wie bei :func:`plot_chain`.
     """
-    from datetime import timedelta
     chain = result.chain
     head_lam = chain.lam(chain.head)
     if result.solutions:
@@ -566,11 +624,12 @@ def plot_inverse(result, member: str, activity: float, fig: Figure | None = None
         finite = [e.high if math.isfinite(e.high) else e.time for e in result.solutions]
         # Auf der log. Zeitachse braucht die Lösung mehr Abstand zum Rand.
         t_end = (5.0 if log_time else 1.35) * max(finite) or chain.default_horizon()
-        reference = measured_at - timedelta(seconds=first.time) if measured_at else None
+        # Zeitpunkt 0 der ersten Lösung (None außerhalb der Jahre 1 bis 9999 -> relative Achse)
+        reference = shift_datetime(measured_at, -first.time) if measured_at else None
         spans = [(e.low, e.high) for e in result.solutions if e.high > e.low]
         return plot_chain(
             solution, t_end, marks=[e.time for e in result.solutions], spans=spans,
-            measured=[(member, e.time, activity) for e in result.solutions],
+            measured=[(member, first.time, activity)],
             reference=reference, fig=fig, unit=unit, log=log, members=members,
             log_time=log_time,
             title=tr("Rückrechnung {head} – bei t = 0 ", head=chain.head)

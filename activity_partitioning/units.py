@@ -42,6 +42,7 @@ CURIE = 3.7e10
 
 #: Aktivitätseinheiten -> Faktor nach Bq.
 ACTIVITY_UNITS: dict[str, float] = {
+    "mBq": 1e-3,
     "Bq": 1.0,
     "kBq": 1e3,
     "MBq": 1e6,
@@ -93,7 +94,7 @@ VOLUME_UNITS: dict[str, float] = {
     "nL": 1e-9,
 }
 
-#: Zeiteinheiten -> Faktor nach s.  Ein Jahr ist das julianische Jahr (365,25 d).
+#: Zeiteinheiten -> Faktor nach s.
 # Die Faktoren kommen aus NucDB, damit alle Tools gleich rechnen – insbesondere
 # das Jahr (1 a = 365,2422 d, tropisches Jahr wie in NUBASE2020 und DDEP).
 # Nur die Woche kennt NucDB nicht; sie ist als 7 Tage hier ergänzt.
@@ -102,7 +103,9 @@ TIME_UNITS: dict[str, float] = {
     "w": 7 * _nucdb_units.to_base(1.0, "d", "time"),
 }
 
-# Alternative Schreibweisen, die beim Parsen akzeptiert werden.
+# Alternative Schreibweisen, die beim Parsen akzeptiert werden.  Aliase aus einem
+# Buchstaben gelten nur in genau dieser Schreibweise (sonst würde "M" zur Minute
+# und "T" zum Tag); längere auch in anderer Groß-/Kleinschreibung ("Tage", "Std").
 _ALIASES: dict[str, str] = {
     "l": "L", "ml": "mL", "µl": "µL", "nl": "nL", "ug": "µg", "mcg": "µg",
     "gramm": "g", "gram": "g", "grams": "g",
@@ -114,7 +117,12 @@ _ALIASES: dict[str, str] = {
     "y": "a", "yr": "a", "j": "a", "jahr": "a", "jahre": "a",
 }
 
-_NUMBER_RE = re.compile(r"^\s*([+-]?[0-9.,]+(?:[eE][+-]?[0-9]+)?)\s*(.*?)\s*$")
+_NUMBER_RE = re.compile(r"^\s*([+\-−]?[0-9.,]+(?:[eE][+\-−]?[0-9]+)?)\s*(.*?)\s*$")
+
+#: SI-Präfixe, deren Bedeutung von der Groß-/Kleinschreibung abhängt (m = Milli,
+#: M = Mega, p = Piko, P = Peta ...).  Steht einer davon in falscher Schreibweise
+#: vor einer Einheit, wird nicht geraten (siehe :func:`_lookup`).
+_SI_PREFIXES = frozenset("YZEPTGMkhdcmµnpfazy")
 
 
 class UnitError(ValueError):
@@ -129,34 +137,83 @@ def _normalize(unit: str) -> str:
     return unit
 
 
+def _base_units() -> set[str]:
+    """Alle bekannten Einheiten in Kleinschreibung (für die Präfix-Prüfung in :func:`_lookup`)."""
+    tables = (ACTIVITY_UNITS, AMOUNT_UNITS, MASS_UNITS, MOLAR_UNITS, VOLUME_UNITS, TIME_UNITS)
+    return {k.lower() for table in tables for k in table} | {k.lower() for k in _ALIASES}
+
+
+def _prefix_case_conflict(unit: str, candidate: str) -> bool:
+    """``True``, wenn ``unit`` nur über einen Präfix in falscher Schreibweise zu ``candidate`` passt.
+
+    Beispiele: ``MCi`` -> ``mCi`` (M wäre Mega), ``mbq`` -> ``MBq`` (m wäre
+    Milli), ``Mmol`` -> ``mmol``.  Unbedenklich sind dagegen ``kbq`` -> ``kBq``
+    (der Präfix stimmt) oder ``Mol``/``Min`` (kein Präfix vor einer Einheit).
+    """
+    if not unit or unit[0] == candidate[0] or unit[0] not in _SI_PREFIXES:
+        return False
+    rest = unit[1:].lower()
+    return rest == "" or rest in _base_units()
+
+
 def _lookup(unit: str, table: dict[str, float]) -> float | None:
+    """Umrechnungsfaktor zu ``unit`` aus ``table`` (``None``, wenn unbekannt; siehe :func:`_resolve`)."""
+    key = _resolve(unit, table)
+    return None if key is None else table[key]
+
+
+def _resolve(unit: str, table: dict[str, float]) -> str | None:
     """Sucht ``unit`` in ``table``; tolerant gegenüber Aliasen und Groß-/Kleinschreibung.
 
     Die Groß-/Kleinschreibung wird nur ignoriert, wenn das Ergebnis eindeutig
-    ist (``mbq`` -> ``MBq``).  ``mM``/``MM`` oder ``mCi``/``MCi`` bleiben so
-    unterscheidbar.
+    ist und dabei kein SI-Präfix seine Bedeutung wechselt: ``kbq`` -> ``kBq``
+    und ``Tage`` -> ``d`` sind erlaubt, ``mbq`` (mBq oder MBq?), ``MCi``
+    (Mega-, nicht Millicurie) oder ``Mg`` werden abgelehnt.
+
+    Returns:
+        Die Schreibweise der Einheit in ``table`` oder ``None``, wenn sie dort
+        nicht steht.
+
+    Raises:
+        UnitError: wenn die Einheit nur in anderer Schreibweise des Präfixes
+            passt (die Meldung nennt die bekannte Schreibweise).
     """
     unit = _normalize(unit)
     if unit in table:
-        return table[unit]
-    alias = _ALIASES.get(unit) or _ALIASES.get(unit.lower())
+        return unit
+    alias = _ALIASES.get(unit)
+    if alias is None and len(unit) > 1:
+        lowered = _ALIASES.get(unit.lower())
+        if lowered is not None and not _prefix_case_conflict(unit, unit.lower()):
+            alias = lowered
     if alias in table:
-        return table[alias]
+        return alias
     matches = [k for k in table if k.lower() == unit.lower()]
-    if len(matches) == 1:
-        return table[matches[0]]
+    if len(matches) == 1 and not _prefix_case_conflict(unit, matches[0]):
+        return matches[0]
+    if matches:
+        raise UnitError(tr("Die Einheit '{unit}' ist nicht eindeutig: Groß- und Kleinschreibung "
+                           "entscheiden über den Präfix (m = Milli, M = Mega, p = Piko, P = Peta). "
+                           "Bekannt ist: {candidates}.", unit=unit,
+                           candidates=", ".join(sorted(matches))))
     return None
 
 
 #: Zahl mit genau einem Trennzeichen pro Dreiergruppe, z. B. ``1.500`` oder ``12,500,000``.
 _GROUPED_RE = re.compile(r"[+-]?[1-9]\d{0,2}(?:([.,])\d{3})+")
 
+#: Erlaubte Zahlenschreibweise: Ziffern mit höchstens einem Dezimalzeichen, optional
+#: Exponent.  Schließt ``nan``, ``inf`` und ``1_000`` aus, die ``float()`` annähme.
+_PLAIN_NUMBER_RE = re.compile(r"[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)(?:[eE][+-]?\d+)?")
+
 
 def parse_number(text: str) -> float:
     """Wandelt Text in eine Zahl um.
 
     Komma und Punkt gelten beide als Dezimalzeichen (``2,5`` = ``2.5``),
-    ``1e6`` ist erlaubt.  Eine Ausnahme schützt vor folgenschweren
+    ``1e6`` ist erlaubt, ebenso das typografische Minus (``−3``, wie es
+    :func:`~activity_partitioning.schedule.format_offset` schreibt).  ``nan``,
+    ``inf`` und Unterstriche (``1_000``) sind keine Zahlen.  Eine Ausnahme schützt vor folgenschweren
     Verwechslungen: Sieht die Zahl wie eine Tausendergruppierung im
     Tausender-Trennzeichen der aktuellen Sprache aus (deutsch ``1.500``,
     englisch ``1,500``), ist unklar, ob 1,5 oder 1500 gemeint ist – dann gibt
@@ -165,7 +222,7 @@ def parse_number(text: str) -> float:
     Raises:
         UnitError: bei ungültigen oder mehrdeutigen Zahlen.
     """
-    raw = str(text).strip()
+    raw = str(text).strip().replace("−", "-")   # typografisches Minus (U+2212)
     grouped = _GROUPED_RE.fullmatch(raw)
     if grouped and grouped.group(1) == thousands_separator():
         sep = grouped.group(1)
@@ -176,10 +233,15 @@ def parse_number(text: str) -> float:
                 decimal=raw.replace(sep, decimal_separator())))
         raise UnitError(tr("'{text}': Bitte ohne Tausendertrennzeichen schreiben, z. B. {plain}.",
                            text=raw, plain=raw.replace(sep, "")))
+    if not _PLAIN_NUMBER_RE.fullmatch(raw):
+        raise UnitError(tr("'{text}' ist keine gültige Zahl.", text=text))
     try:
-        return float(raw.replace(",", "."))
+        value = float(raw.replace(",", "."))
     except ValueError:
         raise UnitError(tr("'{text}' ist keine gültige Zahl.", text=text)) from None
+    if not math.isfinite(value):
+        raise UnitError(tr("'{text}' ist als Zahl zu groß.", text=text))
+    return value
 
 
 def split_value_unit(text: str) -> tuple[float, str]:
@@ -202,11 +264,14 @@ class Quantity:
             Konzentration), ``"amount"`` (Wert pro mol, also eine molare
             Aktivität) oder ``"mass"`` (Wert pro g, spezifische Aktivität
             je Masse).
+        particles: ``True``, wenn die Menge als Teilchenzahl angegeben wurde
+            (``"1e12 Teilchen"``); ``value`` ist auch dann in mol.
     """
 
     kind: str
     value: float
     per: str | None = None
+    particles: bool = False
 
 
 def parse_quantity(text: str) -> Quantity:
@@ -241,10 +306,11 @@ def parse_quantity(text: str) -> Quantity:
             and _lookup(numerator, AMOUNT_UNITS) is None:
         return Quantity("amount", value * f, "volume")
 
+    particles = False
     if (f := _lookup(numerator, ACTIVITY_UNITS)) is not None:
         kind = "activity"
-    elif (f := _lookup(numerator, AMOUNT_UNITS)) is not None:
-        kind = "amount"
+    elif (key := _resolve(numerator, AMOUNT_UNITS)) is not None:
+        kind, f, particles = "amount", AMOUNT_UNITS[key], key == "Teilchen"
     elif (f := _lookup(numerator, MASS_UNITS)) is not None:
         kind = "mass"
     else:
@@ -252,9 +318,9 @@ def parse_quantity(text: str) -> Quantity:
     value *= f
 
     if not denominator:
-        return Quantity(kind, value, None)
+        return Quantity(kind, value, None, particles)
     if (f := _lookup(denominator, VOLUME_UNITS)) is not None:
-        return Quantity(kind, value / f, "volume")
+        return Quantity(kind, value / f, "volume", particles)
     if kind == "activity" and (f := _lookup(denominator, AMOUNT_UNITS)) is not None:
         return Quantity(kind, value / f, "amount")
     if kind == "activity" and (f := _lookup(denominator, MASS_UNITS)) is not None:
@@ -268,6 +334,27 @@ def parse_activity(text: str) -> float:
     if q.kind != "activity" or q.per is not None:
         raise UnitError(tr("'{text}' ist keine Aktivität (erwartet z. B. '100 kBq' oder '2 µCi').", text=text))
     return q.value
+
+
+def activity_unit(text: str) -> str:
+    """Prüft eine Ausgabeeinheit für Aktivitäten und gibt ihre Schreibweise zurück.
+
+    Erlaubt sind die Einheiten aus :data:`ACTIVITY_UNITS` (``"kbq"`` ->
+    ``"kBq"``, nach denselben Regeln wie beim Parsen) sowie ``"Bq*"`` und
+    ``"Ci*"`` für die automatische Präfixwahl.
+
+    Raises:
+        UnitError: bei einer unbekannten Einheit.
+    """
+    raw = str(text).strip()
+    for auto in ("Bq*", "Ci*"):
+        if raw.lower() == auto.lower():
+            return auto
+    key = _resolve(raw, ACTIVITY_UNITS) if raw else None
+    if key is None:
+        raise UnitError(tr("Unbekannte Aktivitätseinheit '{unit}' (möglich: {units}).", unit=raw,
+                           units=", ".join([*ACTIVITY_UNITS, "Bq*", "Ci*"])))
+    return key
 
 
 def parse_specific_activity(text: str, molar_mass: float | None = None) -> float:
@@ -339,13 +426,23 @@ def parse_volume(text: str) -> float:
     return value * f
 
 
+#: Ein Teil einer Zeitspanne: Zahl (auch mit typografischem Minus) und Einheit.
+_DURATION_PART_RE = re.compile(r"([+\-−]?[0-9.,]+(?:[eE][+\-−]?[0-9]+)?)\s*([A-Za-zµμ]+)")
+
+
+def looks_like_duration(text: str) -> bool:
+    """``True``, wenn ``text`` die Form einer Zeitspanne hat (``"14 d"``, ``"1.500 d"``)."""
+    text = str(text)
+    return bool(_DURATION_PART_RE.search(text)) and not _DURATION_PART_RE.sub("", text).strip()
+
+
 def parse_duration(text: str) -> float:
     """Liest eine Zeitspanne (z. B. ``"14 d"``, ``"6 h"``, ``"2 w"``) und gibt Sekunden zurück.
 
     Mehrteilige Angaben wie ``"1 d 12 h"`` werden aufsummiert.
     """
-    parts = re.findall(r"([+-]?[0-9.,]+(?:[eE][+-]?[0-9]+)?)\s*([A-Za-zµμ]+)", str(text))
-    rest = re.sub(r"([+-]?[0-9.,]+(?:[eE][+-]?[0-9]+)?)\s*([A-Za-zµμ]+)", "", str(text))
+    parts = _DURATION_PART_RE.findall(str(text))
+    rest = _DURATION_PART_RE.sub("", str(text))
     if not parts or rest.strip():
         raise UnitError(tr("'{text}' ist keine Zeitspanne (erwartet z. B. '14 d', '6 h', '1 d 12 h').", text=text))
     total = 0.0

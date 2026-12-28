@@ -130,9 +130,37 @@ def normalize_argv(argv: list[str]) -> list[str]:
     return result
 
 
+def language_first(argv: list[str]) -> list[str]:
+    """Stellt ``--lang X`` / ``--sprache X`` (auch ``--lang=X``) an den Anfang.
+
+    Der Parser kennt die Sprachoption nur vor dem Befehl; so funktioniert
+    auch ``actpart aufteilen --lang en ...``.  Hinter ``--`` bleibt alles, wie es ist.
+    """
+    moved: list[str] = []
+    rest: list[str] = []
+    i = 0
+    while i < len(argv):
+        token = argv[i]
+        if token == "--":
+            rest.extend(argv[i:])
+            break
+        if token in ("--lang", "--sprache") and i + 1 < len(argv):
+            moved += argv[i:i + 2]
+            i += 2
+            continue
+        if token.startswith(("--lang=", "--sprache=")):
+            moved.append(token)
+        else:
+            rest.append(token)
+        i += 1
+    return moved + rest
+
+
 def language_from_argv(argv: list[str]) -> str | None:
     """Liest ``--lang X`` / ``--sprache X`` (auch ``--lang=X``) vor dem eigentlichen Parsen."""
     for i, token in enumerate(argv):
+        if token == "--":
+            break
         for flag in ("--lang", "--sprache"):
             if token == flag and i + 1 < len(argv):
                 return argv[i + 1]

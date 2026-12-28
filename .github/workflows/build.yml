@@ -1,7 +1,8 @@
 # Programmpakete ohne Python (TOOL-SPEC 12.6): bei einem Versions-Tag (v*) oder von Hand.
 # Linux auf einem älteren Ubuntu (glibc-Verträglichkeit des AppImage), Windows auf
 # windows-latest.  Die Ergebnisse hängen als Artefakte am Lauf, bei einem Tag zusätzlich
-# am GitHub-Release.  Nichts wird signiert.
+# am GitHub-Release – aber nur, wenn alle Plattformen gebaut wurden (Job "release").
+# Nichts wird signiert.
 name: Build
 
 on:
@@ -10,10 +11,31 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  version:
+    # Der Tag muss zur Version in pyproject.toml passen, sonst trügen die Dateinamen
+    # (ActivityPlanner-<version>-…) eine andere Version als das Release.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Tag und pyproject.toml vergleichen
+        shell: python
+        run: |
+          import os, sys, tomllib
+          version = tomllib.load(open("pyproject.toml", "rb"))["project"]["version"]
+          ref = os.environ["GITHUB_REF"]
+          print(f"pyproject.toml: {version}, Ref: {ref}")
+          if ref.startswith("refs/tags/") and ref.removeprefix("refs/tags/") != f"v{version}":
+              sys.exit(f"Tag {ref.removeprefix('refs/tags/')} passt nicht zur Version "
+                       f"{version} in pyproject.toml (erwartet: v{version}).")
+
   build:
+    needs: version
     strategy:
       fail-fast: false
       matrix:
@@ -46,10 +68,24 @@ jobs:
             dist/*.AppImage
             dist/*-windows-x64.zip
           if-no-files-found: error
+
+  release:
+    # erst nach allen Builds: kein Release mit nur einer Plattform
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: ActivityPlanner-*
+          merge-multiple: true
       - name: Am Release anhängen
-        if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
+          fail_on_unmatched_files: true
           files: |
             dist/*.AppImage
             dist/*-windows-x64.zip

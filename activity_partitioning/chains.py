@@ -27,6 +27,22 @@ beliebige Anfangsmengen):
     \\qquad
     c_{kk} = N_k(0) - \\sum_{j \\ne k} c_{kj}
 
+**Gleiche Halbwertszeiten.**  Haben zwei Glieder auf einem Weg exakt dieselbe
+Zerfallskonstante, wäre der Nenner :math:`\\lambda_k - \\lambda_j` null.  Dann
+ist die Lösung nicht mehr eine reine Summe von Exponentialfunktionen, sondern
+enthält Polynome in :math:`t` (entartete Bateman-Lösung, z. B.
+:math:`N_2 = \\lambda N_0\\, t\\, e^{-\\lambda t}`).  Allgemein wird deshalb
+
+.. math::
+
+    N_k(t) = \\sum_{j} \\sum_{p \\ge 0} c_{kjp}\\, \\frac{t^p}{p!}\\, e^{-\\mu_j t}
+
+über die *verschiedenen* Konstanten :math:`\\mu_j` gerechnet; ein Zufluss
+:math:`f\\, t^p/p!\\, e^{-\\mu t}` liefert für :math:`d = \\lambda_k - \\mu \\ne 0`
+die Beiträge :math:`(-1)^{p-r} f / d^{p-r+1}` zu :math:`t^r/r!` (:math:`r \\le p`)
+und für :math:`d = 0` den Beitrag :math:`f` zu :math:`t^{p+1}/(p+1)!`.  Das ist
+exakt, auch bei mehreren gleichen Halbwertszeiten hintereinander.
+
 **Numerik.**  In realen Ketten stehen Halbwertszeiten von Mikrosekunden
 neben Jahrmilliarden.  Die Differenzen :math:`\\lambda_k - \\lambda_j` und die
 Summen über :math:`j` löschen sich dann in normaler Gleitkommarechnung
@@ -81,6 +97,12 @@ EQUILIBRIUM_TOLERANCE = 0.01
 #: :math:`10^{100} N_0` (geprüft in den Tests), der Fehler ist also kleiner als
 #: alles, was sich in ``float`` überhaupt darstellen lässt.
 EXP_CUTOFF = 2000
+
+#: Negative Teilchenzahlen bis zu diesem Anteil der Summe der Beträge aller
+#: Terme sind Rundungsrauschen der Dezimalrechnung (≈ 10⁻¹²⁰) und werden auf
+#: null gesetzt; größere negative Werte zeigen einen numerischen Fehler an und
+#: führen zu einem :class:`ChainError` statt stillschweigend zu 0.
+NEGATIVE_TOLERANCE = Decimal(10) ** -(PRECISION - 30)
 
 #: Höchstzahl zwischengespeicherter Zeitpunkte je Kette.
 _CACHE_SIZE = 20_000
@@ -201,21 +223,23 @@ class DecayChain:
             for daughter, fraction in nuclide.decays:
                 self.parents[daughter].append((name, fraction))
 
-        # Zerfallskonstanten in hoher Genauigkeit; exakt gleiche Konstanten
-        # würden in der Lösung durch null teilen und werden minimal getrennt.
+        # Zerfallskonstanten in hoher Genauigkeit.  Glieder mit exakt gleicher
+        # Konstante teilen sich einen Exponentialterm (Schlüssel: das erste
+        # Glied mit dieser Konstante); die Lösung enthält dann Polynomterme
+        # (siehe Moduldokumentation) statt einer Division durch null.
         self._lam: dict[str, Decimal] = {}
-        seen: set[Decimal] = set()
+        self._key: dict[str, str] = {}
+        first_with: dict[Decimal, str] = {}
         with localcontext(_CONTEXT):
             for name in self.members:
                 nuclide = self.nuclides[name]
                 if nuclide.stable:
                     self._lam[name] = Decimal(0)
+                    self._key[name] = name
                     continue
                 lam = _LN2 / Decimal(repr(nuclide.half_life_s))
-                while lam in seen:
-                    lam *= Decimal(1) + Decimal(10) ** -40
-                seen.add(lam)
                 self._lam[name] = lam
+                self._key[name] = first_with.setdefault(lam, name)
         # Zwischenspeicher: Zeitpunkt -> {Nuklid: exp(-λ t)}; gemeinsam für alle
         # Lösungen dieser Kette, weil die Exponentialfunktionen nur von λ und t
         # abhängen.  Das macht Rasterabtastung und Nullstellensuche schnell.
@@ -344,18 +368,43 @@ class DecayChain:
                 raise ChainError(tr("{name} gehört nicht zur Zerfallskette von {head}.", name=name, head=self.head))
             if not (value >= 0 and math.isfinite(value)):
                 raise ChainError(tr("Anfangsmengen müssen endlich und dürfen nicht negativ sein."))
-        coeff: dict[str, dict[str, Decimal]] = {}
+        coeff: dict[str, dict[str, list[Decimal]]] = {}
+        zero = Decimal(0)
         with localcontext(_CONTEXT):
             for k in self._topological():
                 lam_k = self._lam[k]
-                terms: dict[str, Decimal] = {}
+                own = self._key[k]
+                # Zufluss aus allen Müttern: Σ b·λ_i·N_i(t) als Polynom je Exponentialterm.
+                feed: dict[str, list[Decimal]] = {}
                 for i, fraction in self.parents[k]:
-                    feed = Decimal(repr(fraction)) * self._lam[i]
-                    for j, c in coeff[i].items():
-                        if j == i or self._lam[j] != 0:
-                            terms[j] = terms.get(j, Decimal(0)) + feed * c
-                row = {j: s / (lam_k - self._lam[j]) for j, s in terms.items()}
-                row[k] = Decimal(repr(float(initial.get(k, 0.0)))) - sum(row.values(), Decimal(0))
+                    factor = Decimal(repr(fraction)) * self._lam[i]
+                    for j, poly in coeff[i].items():
+                        target = feed.setdefault(j, [])
+                        target.extend([zero] * (len(poly) - len(target)))
+                        for p, c in enumerate(poly):
+                            target[p] += factor * c
+                row: dict[str, list[Decimal]] = {}
+                for j, poly in feed.items():
+                    out = row.setdefault(j, [])
+                    if j == own:
+                        # gleiche Konstante: f·t^p/p! wird zu f·t^(p+1)/(p+1)!
+                        out.extend([zero] * (len(poly) + 1 - len(out)))
+                        for p, f in enumerate(poly):
+                            out[p + 1] += f
+                        continue
+                    d = lam_k - self._lam[j]
+                    out.extend([zero] * (len(poly) - len(out)))
+                    for p, f in enumerate(poly):
+                        if not f:
+                            continue
+                        a = f / d                       # Beitrag zu t^p/p!, dann t^(p-1) ...
+                        for r in range(p, -1, -1):
+                            out[r] += a
+                            a = -a / d
+                own_poly = row.setdefault(own, [zero])
+                # Bei t = 0 tragen nur die Terme mit t^0 bei: daraus folgt die Konstante.
+                own_poly[0] = (Decimal(repr(float(initial.get(k, 0.0))))
+                               - sum((poly[0] for j, poly in row.items() if j != own), zero))
                 coeff[k] = row
         return ChainSolution(self, coeff)
 
@@ -383,21 +432,28 @@ class DecayChain:
         Returns:
             Für jedes radioaktive Glied das Grenzverhältnis – oder ``None``,
             wenn sich für dieses Glied kein Gleichgewicht einstellt (weil auf
-            dem Weg dorthin ein Nuklid langlebiger ist als die Mutter).
+            dem Weg dorthin ein Nuklid mindestens so langlebig ist wie die
+            Mutter; bei gleicher Halbwertszeit wächst das Verhältnis linear
+            mit der Zeit).
         """
         if self._ratio_cache is not None:
             return dict(self._ratio_cache)
         solution = self.solve({self.head: 1.0})
         lam_head = self._lam[self.head]
+        head_key = self._key[self.head]
         ratios: dict[str, float | None] = {}
         with localcontext(_CONTEXT):
             for name in self.radioactive:
                 row = solution.coeff[name]
-                if any(self._lam[j] <= lam_head for j in row if j != self.head):
+                # Ein Vorfahr mit gleicher (Polynomterm beim Mutter-Exponential)
+                # oder längerer Halbwertszeit als die Mutter verhindert das
+                # Gleichgewicht.
+                if (any(self._lam[j] <= lam_head for j in row if j != head_key)
+                        or any(row.get(head_key, [Decimal(0)])[1:])):
                     ratios[name] = None
                     continue
-                ratios[name] = float(self._lam[name] * row.get(self.head, Decimal(0))
-                                     / (lam_head * solution.coeff[self.head][self.head]))
+                ratios[name] = float(self._lam[name] * row.get(head_key, [Decimal(0)])[0]
+                                     / (lam_head * solution.coeff[self.head][head_key][0]))
         self._ratio_cache = ratios
         return dict(ratios)
 
@@ -471,22 +527,54 @@ class DecayChain:
 class ChainSolution:
     """Zeitverlauf aller Glieder einer Kette für feste Anfangsmengen.
 
-    Wird von :meth:`DecayChain.solve` erzeugt.  ``coeff[k][j]`` ist der
-    Koeffizient :math:`c_{kj}` der Lösung
-    :math:`N_k(t) = \\sum_j c_{kj} e^{-\\lambda_j t}`.
+    Wird von :meth:`DecayChain.solve` erzeugt.  ``coeff[k][j][p]`` ist der
+    Koeffizient :math:`c_{kjp}` der Lösung
+    :math:`N_k(t) = \\sum_j \\sum_p c_{kjp} \\frac{t^p}{p!} e^{-\\lambda_j t}`;
+    ``j`` ist das erste Glied mit der jeweiligen Zerfallskonstante.  Ohne
+    gleiche Halbwertszeiten hat jede Liste genau einen Eintrag (``p = 0``).
     """
 
-    def __init__(self, chain: DecayChain, coeff: dict[str, dict[str, Decimal]]) -> None:
+    def __init__(self, chain: DecayChain, coeff: dict[str, dict[str, list[Decimal]]]) -> None:
         self.chain = chain
         self.coeff = coeff
 
     def _atoms(self, name: str, t: float) -> Decimal:
+        """:math:`N_k(t)` als ``Decimal``; prüft auf numerisch unsinnige negative Werte.
+
+        Muss innerhalb von ``localcontext(_CONTEXT)`` aufgerufen werden.
+
+        Raises:
+            ChainError: wenn das Ergebnis deutlich (mehr als Rundungsrauschen,
+                :data:`NEGATIVE_TOLERANCE`) negativ ist.
+        """
         exp = self.chain._exp
         total = Decimal(0)
-        for j, c in self.coeff[name].items():
+        magnitude = Decimal(0)
+        time = None
+        for j, poly in self.coeff[name].items():
             e = exp(j, t)
-            if e:
-                total += c * e
+            if not e:
+                continue
+            if len(poly) == 1:
+                term = poly[0] * e
+            else:
+                if time is None:
+                    time = Decimal(repr(float(t)))
+                value, power = Decimal(0), Decimal(1)
+                for p, c in enumerate(poly):
+                    value += c * power
+                    power = power * time / (p + 1)
+                term = value * e
+            total += term
+            magnitude += abs(term)
+        if total < 0:
+            if -total > NEGATIVE_TOLERANCE * magnitude and float(total) < 0:
+                raise ChainError(
+                    tr("Numerischer Fehler in der Zerfallskette von {head}: Für {name} ergibt "
+                       "sich zur Zeit {time} s eine negative Menge ({value}). Das Ergebnis wäre "
+                       "unzuverlässig und wird nicht ausgegeben.", head=self.chain.head,
+                       name=name, time=fmt_number(t), value=fmt_number(float(total))))
+            return Decimal(0)
         return total
 
     def atoms(self, name: str, t: float) -> float:
@@ -494,14 +582,14 @@ class ChainSolution:
         if t < 0:
             raise ChainError(tr("Zerfallsketten werden nur für Zeiten ab 0 berechnet."))
         with localcontext(_CONTEXT):
-            return max(0.0, float(self._atoms(name, t)))
+            return float(self._atoms(name, t))
 
     def activity(self, name: str, t: float) -> float:
         """Aktivität :math:`A_k(t) = \\lambda_k N_k(t)` in Bq (0 für stabile Glieder)."""
         if t < 0:
             raise ChainError(tr("Zerfallsketten werden nur für Zeiten ab 0 berechnet."))
         with localcontext(_CONTEXT):
-            return max(0.0, float(self.chain._lam[name] * self._atoms(name, t)))
+            return float(self.chain._lam[name] * self._atoms(name, t))
 
     def activities(self, t: float) -> dict[str, float]:
         """Aktivitäten aller radioaktiven Glieder zur Zeit ``t``."""
@@ -526,7 +614,7 @@ class ChainSolution:
                 if t < 0:
                     raise ChainError(tr("Zerfallsketten werden nur für Zeiten ab 0 berechnet."))
                 for name in names:
-                    result[name].append(max(0.0, float(chain._lam[name] * self._atoms(name, t))))
+                    result[name].append(float(chain._lam[name] * self._atoms(name, t)))
         return result
 
 
@@ -608,6 +696,18 @@ def initial_equilibrium(chain: DecayChain, quantity: Quantity | str,
             Gleichgewicht einstellt.
     """
     separated = set(separated)
+    for name in separated:
+        if name not in chain.nuclides:
+            raise ChainError(tr("{name} gehört nicht zur Zerfallskette von {head}.",
+                                name=name, head=chain.head))
+        if name == chain.head:
+            raise ChainError(tr("Die Mutter {head} kann nicht abgetrennt sein – sie ist die "
+                                "Bezugsgröße.", head=chain.head))
+        if chain.nuclides[name].stable:
+            # Stabile Endprodukte starten im Gleichgewichtszustand ohnehin bei null;
+            # eine "Abtrennung" wäre wirkungslos und deutet auf eine falsche Annahme.
+            raise ChainError(tr("{name} ist stabil – abgetrennt werden können nur radioaktive "
+                                "Glieder.", name=name))
     n_head = chain.atoms_from(chain.head, quantity)
     a_head = n_head * chain.lam(chain.head)
     initial = {chain.head: n_head}
@@ -617,8 +717,9 @@ def initial_equilibrium(chain: DecayChain, quantity: Quantity | str,
         if ratio is None:
             raise ChainError(
                 tr("Für {name} stellt sich kein Gleichgewicht mit {head} ein (ein Glied auf dem "
-                   "Weg ist langlebiger als die Mutter). Bitte {name} als abgetrennt angeben oder "
-                   "den Anfangszustand „nur Mutter“ wählen.", name=name, head=chain.head))
+                   "Weg ist mindestens so langlebig wie die Mutter). Bitte {name} als abgetrennt "
+                   "angeben oder den Anfangszustand „nur Mutter“ wählen.", name=name,
+                   head=chain.head))
         initial[name] = a_head * ratio / chain.lam(name)
     return initial
 
@@ -662,8 +763,15 @@ def build_initial(chain: DecayChain, quantity: Quantity | str, state: str = "nur
 
     Returns:
         Teilchenzahlen je Nuklid zum Zeitpunkt 0.
+
+    Raises:
+        ChainError: u. a. bei abgetrennten Gliedern zusammen mit "nur Mutter"
+            oder bei einem abgetrennten stabilen Glied.
     """
     from .nuclides import canonical_name
+    if separated and state != "gleichgewicht":
+        raise ChainError(tr("Abgetrennte Glieder gibt es nur beim Anfangszustand "
+                            "„Gleichgewicht“."))
     if state == "nur-mutter":
         initial = initial_pure_parent(chain, quantity)
     elif state == "gleichgewicht":
@@ -855,6 +963,17 @@ def _estimate(chain: DecayChain, f: Callable[[float], float], target: float, rel
     return estimates, values
 
 
+def _check_uncertainty(relative_uncertainty: float) -> None:
+    """Prüft eine relative Messunsicherheit (0 ≤ u < 1, d. h. unter 100 %).
+
+    Ab 100 % wäre die untere Grenze des Messwerts null oder negativ; negative
+    Werte sind sinnlos (bei quadratischer Addition würden sie unbemerkt
+    positiv).
+    """
+    if not 0 <= relative_uncertainty < 1:
+        raise ChainError(tr("Die Unsicherheit muss zwischen 0 und 100 % liegen."))
+
+
 def _check_member(chain: DecayChain, member: str) -> str:
     """Prüft, dass ``member`` eine radioaktive Tochter (nicht die Mutter) der Kette ist."""
     from .nuclides import canonical_name
@@ -922,6 +1041,7 @@ def age_from_ratio(chain: DecayChain, member: str, member_activity: float,
             Anfangszustand gar nicht mit der Zeit ändert.
     """
     name = _check_member(chain, member)
+    _check_uncertainty(relative_uncertainty)
     if name == chain.head:
         raise ChainError(tr("Bitte eine Tochter wählen – die Mutter ist die Bezugsgröße."))
     if not (member_activity > 0 and head_activity > 0):
@@ -1022,6 +1142,7 @@ def age_from_initial(chain: DecayChain, member: str, member_activity: float,
         separated: wie bei :func:`age_from_ratio`.
     """
     name = _check_member(chain, member)
+    _check_uncertainty(relative_uncertainty)
     if not (member_activity > 0 and head_initial_activity > 0):
         raise ChainError(tr("Messwert und Anfangsaktivität müssen größer als null sein."))
     n0 = head_initial_activity / chain.lam(chain.head)
@@ -1072,6 +1193,7 @@ def members_in_equilibrium(chain: DecayChain, member: str, member_activity: floa
             überträgt sich unverändert auf alle berechneten Aktivitäten.
     """
     name = _check_member(chain, member)
+    _check_uncertainty(relative_uncertainty)
     if not member_activity > 0:
         raise ChainError(tr("Der Messwert muss größer als null sein."))
     ratios = chain.equilibrium_ratios()
@@ -1088,14 +1210,18 @@ def members_in_equilibrium(chain: DecayChain, member: str, member_activity: floa
         activities[other] = member_activity * ratio / ratios[name]
     min_age = chain.equilibrium_time()
     half_head = chain.nuclides[chain.head].half_life_s
-    slowest = max(chain.nuclides[n].half_life_s for n in chain.radioactive if n != chain.head)
+    # Nur Glieder, die tatsächlich ins Gleichgewicht kommen, bestimmen, ob es
+    # transient ist (ohne radioaktive Töchter: keine Warnung).
+    slowest = max((chain.nuclides[n].half_life_s for n, r in ratios.items()
+                   if n != chain.head and r is not None), default=0.0)
     if half_head < 100 * slowest:
         warnings.append(
             tr("Transientes Gleichgewicht: Die Mutter zerfällt merklich. Die Verhältnisse der "
                "Glieder bleiben konstant, alle Aktivitäten fallen aber gemeinsam mit der "
                "Halbwertszeit der Mutter ab – die Werte gelten für den Messzeitpunkt."))
-    warnings.append(tr("Im Gleichgewicht ist die seit der Einstellung vergangene Zeit nicht "
-                       "bestimmbar; angegeben ist nur das Mindestalter."))
+    if min_age is not None:
+        warnings.append(tr("Im Gleichgewicht ist die seit der Einstellung vergangene Zeit nicht "
+                           "bestimmbar; angegeben ist nur das Mindestalter."))
     return InverseResult(chain, (), tuple(warnings),
                          (closed_system_text(), tr(ASSUMPTION_EQUILIBRIUM)), activities, min_age,
                          relative_uncertainty)

@@ -111,6 +111,9 @@ $$A_0 = \sum_i A_i\,e^{\lambda t_i} + R\,e^{\lambda t_R}$$
 | Masse | wie Stoffmenge mit $n = m/M$ |
 | Konzentration | wie oben mit $n = c\,V_0$ bzw. $n = \rho\,V_0/M$ |
 
+Eine Teilchenzahl ist nur für trägerfreies Material zulässig; bei geträgertem
+Material wird sie abgelehnt (bitte Stoffmenge oder Masse angeben).
+
 * **Trägerfrei:** Die angegebene Stoffmenge sind ausschließlich radioaktive
   Atome. Die spezifische Aktivität ist das theoretische Maximum
   $a_\mathrm{max} = \lambda N_\mathrm{A}$ (z. B. P-32: ≈ 338 TBq/mmol).
@@ -175,7 +178,7 @@ $1\,\mathrm{a} = 365{,}2422\,\mathrm{d}$ (wie NucDB, Abschnitt 6).
 
 | Art | Beispiele |
 |---|---|
-| Aktivität | `100 kBq`, `37 MBq`, `2,5 mCi`, `10 µCi` (auch `uCi`), `5000 dpm` |
+| Aktivität | `100 kBq`, `37 MBq`, `2,5 mCi`, `10 µCi` (auch `uCi`), `5000 dpm`, `20 mBq` (Millibecquerel) |
 | Aktivitätskonzentration | `370 kBq/µL`, `1 mCi/mL` |
 | Stoffmenge / Teilchen | `3 pmol`, `1e12 Teilchen` |
 | Masse | `1 g`, `250 µg`, `3 ng` (auch `ug`) |
@@ -184,7 +187,12 @@ $1\,\mathrm{a} = 365{,}2422\,\mathrm{d}$ (wie NucDB, Abschnitt 6).
 | Molmasse | `238,05 g/mol`, `238,05` (= g/mol), `238,05 u` |
 | Volumen | `250 µL`, `1 mL` |
 
-Dezimalkomma und -punkt sind gleichwertig; `1e6` ist erlaubt.
+Dezimalkomma und -punkt sind gleichwertig; `1e6` ist erlaubt, `nan`, `inf`
+und `1_000` nicht. Groß-/Kleinschreibung der Einheit wird nur toleriert, wo
+sie eindeutig ist (`kbq` → kBq, `Tage` → d). Wo sie über den Präfix
+entscheidet – `mBq`/`MBq`, `mCi`/`MCi`, `pCi`/`PCi`, `mg`/`Mg` –, wird
+nicht geraten: `mbq` oder `MCi` ergeben eine Fehlermeldung. Einbuchstabige
+Kürzel (`m` = min, `t` = d) müssen genau so geschrieben werden.
 
 ### Zeitpunkte
 
@@ -194,7 +202,11 @@ Dezimalkomma und -punkt sind gleichwertig; `1e6` ist erlaubt.
 | Datum (braucht Referenzdatum) | `24.11.2026`, `24.11.2026 09:30`, `2026-11-24 09:30` |
 
 Zeiteinheiten: `s`, `min`, `h`, `d`, `w`, `a`. Ein Datum ohne Uhrzeit bedeutet
-00:00 Uhr.
+00:00 Uhr. Daten sind Ortszeit (Zeitzone des Rechners); gerechnet wird mit der
+**tatsächlich vergangenen Zeit**, auch über eine Sommerzeitumstellung hinweg
+(28.03. 12:00 → 29.03.2026 12:00 sind 23 h). Zeitpunkte jenseits des Jahres
+9999 bzw. vor dem Jahr 1 werden als Zeitspanne angezeigt, Diagramme
+wechseln dann auf eine relative Zeitachse.
 
 **Alle Entnahmeaktivitäten gelten zum jeweiligen Entnahmezeitpunkt**, nicht
 zum Referenzzeitpunkt.
@@ -240,12 +252,20 @@ Zeile anklicken → Werte erscheinen in den Feldern → ändern → „Auswahl �
 Bei Mehrfachauswahl (Strg/Umschalt) werden Art und Wert für alle gesetzt, die
 Zeitpunkte bleiben. „Serie hinzufügen“ erzeugt regelmäßige Termine.
 „Reserve am Ende“ hält eine Aktivität nach der letzten Entnahme zurück.
-„Benötigte Ausgangsaktivität“ rechnet rückwärts und ignoriert dabei die
-Mengenangabe der Stammlösung.
+„Benötigte Ausgangsaktivität“ rechnet rückwärts und ignoriert dabei nur die
+Mengenangabe der Stammlösung; Volumen, Träger, spezifische Aktivität und
+Molmasse bleiben erhalten. Eine feste Entnahme braucht einen Wert; Anzahlen
+müssen ganze Zahlen sein (Serie 1–500). Serien werden mit Sekunden
+gespeichert (`10.11.2026 12:00:20`) bzw. ohne Referenzdatum als exakte
+Zeitspanne (`1 d 3 h`).
 
 **Reiter „Reichweite“.** Bedarf je Durchlauf, erster Termin, Intervall;
-optional Höchstzahl und Reserve. Mit „Ergebnis in Entnahmeplan übernehmen“
-lassen sich die Termine anschließend einzeln nachbearbeiten.
+optional Höchstzahl (1–100 000) und Reserve. Begrenzt die Höchstzahl, meldet
+das Ergebnis „Obergrenze erreicht – der Vorrat reicht für weitere“. Mit
+„Ergebnis in Entnahmeplan übernehmen“ (nur nach „Reichweite berechnen“)
+werden die gedeckten Durchläufe samt Reserve als feste Entnahmen übernommen
+und lassen sich einzeln nachbearbeiten; ein vorhandener Plan wird erst nach
+Rückfrage ersetzt.
 
 **Reiter „Zerfall“.** Aktivität an einem Zeitpunkt, Zeitpunkt für eine
 Zielaktivität, reine Zerfallskurve.
@@ -285,10 +305,15 @@ Gemeinsame Optionen der Stammlösung:
 | `-r`, `--referenz` | Referenzdatum, auch `jetzt` oder `heute` |
 
 Ausgabe: `-e/--einheit` (`Bq*`, `Ci*` oder feste Einheit), `--plot DATEI`
-(png/pdf/svg), `--zeigen`, `--log`, `--csv DATEI`. Vorhandene Dateien
-werden nur mit `--erzwingen` (`--force`) überschrieben.
+(png/pdf/svg; ohne Endung wird `.png` angehängt, ein unbekanntes Format wird
+vor der Rechnung abgelehnt), `--zeigen`, `--log`, `--csv DATEI` (auch bei
+`zerfall`; bei `Ci*` in Ci). Vorhandene Dateien werden nur mit
+`--erzwingen` (`--force`) überschrieben. Optionen, die im gewählten Fall
+keine Wirkung haben (z. B. `--start` ohne Serie), werden mit einem Hinweis
+gemeldet.
 
-Allgemein: `--version`, `--sprache de|en` (`--lang`).
+Allgemein: `--version`, `--sprache de|en` (`--lang`), auch hinter dem Befehl.
+Standard ist die gespeicherte Einstellung, sonst Englisch.
 
 ### Beispiele
 
@@ -335,8 +360,11 @@ Phosphor aus NucDB):
 actpart aufteilen -n P-32 -m "50 µg" --spez-aktivitaet "10 GBq/mg" --intervall "7 d" --anzahl 4
 ```
 
-Exit-Codes: `0` in Ordnung, `1` Plan nicht vollständig gedeckt (nur `plan`),
-`2` Eingabefehler (auch: Ausgabedatei vorhanden, ohne `--erzwingen`).
+Exit-Codes: `0` in Ordnung, `1` Plan nicht vollständig gedeckt (`plan`,
+`aufteilen`, `bedarf`; bei `reichweite`: nicht einmal der erste Durchlauf),
+`2` Eingabefehler (auch: Ausgabedatei vorhanden, ohne `--erzwingen`; unbekanntes
+Diagrammformat) und unerwartete Fehler (mit Meldung; Traceback nur mit
+gesetzter Umgebungsvariable `ACTPART_DEBUG`).
 
 ---
 
@@ -363,7 +391,9 @@ Halbwertszeiten und Zerfallswege kommen aus **NucDB**, der gemeinsamen
 Nukliddatenbank aller Labortools (Paket `nucdb`, Spezifikation 1.1, Projekt
 `nc-database-editor`). Sie enthält alle 4454 Nuklide aus NUBASE2020/AME2020;
 Zerfallsdaten stammen aus DDEP (wo evaluiert) bzw. ENSDF. Das Programm hat
-seit Version 2.0 **keine eigene Datenbankdatei** mehr.
+seit Version 2.0 **keine eigene Datenbankdatei** mehr. Benötigt wird NucDB
+≥ 1.4 (Molmassen); mit einer älteren Version bricht das Programm mit einer
+klaren Meldung ab.
 
 * **Zerfallswege** verwenden den *effektiven* Verzweigungsanteil von NucDB:
   Teilzweige zählen nicht doppelt, und Zweige in ein Tochter-Isomer sind
@@ -405,11 +435,17 @@ Im Dialog *Datei → Nukliddatenbank …* (beim Auswählen eines Nuklids über
 * **Eigenes Nuklid** (steht nicht in NucDB): Name, Halbwertszeit mit Einheit
   (`65,94 h`, `5,27 a`; auch eine Zerfallskonstante wie `2,9e-6 1/s`),
   Töchter mit Anteil (`Tc-99m: 0,8773; Tc-99: 0,1227`) oder „stabil“,
-  optional die Molmasse. Alle Töchter müssen in der Datenbank stehen.
+  optional die Molmasse. Alle Töchter müssen in der Datenbank stehen. Die
+  Anteile sind *effektive* Anteile; ihre Summe darf höchstens 1 sein. Die
+  Zerfallsart je Zweig wird aus der Änderung von Z und A abgeleitet, und
+  nach dem Schreiben wird geprüft, dass genau die eingegebenen Anteile
+  gelten. Bei ungültiger Eingabe wird nichts gespeichert.
 * **Zentrales Nuklid:** Gespeichert wird nur, was von den geltenden Werten
   abweicht – eigene Halbwertszeit, eigene Molmasse oder eigene Zerfallswege
   (diese ersetzen dann alle Zweige der zentralen Datenbank). Das gilt in
-  allen Programmen, die NucDB benutzen.
+  allen Programmen, die NucDB benutzen. Stabile zentrale Nuklide können eine
+  eigene Molmasse erhalten (keine Halbwertszeit); das Notizfeld ist für
+  zentrale Nuklide gesperrt.
 * Vor jedem Schreiben fragt das Programm nach und zeigt, was gespeichert
   wird. Eigene Einträge sind in Listen und Anzeigen als „eigener Eintrag“
   gekennzeichnet und lassen sich wieder entfernen.
@@ -476,7 +512,8 @@ entsteht die API-Referenz der HTML-Dokumentation (`tools/build_docs.py`).
   (der zerfallende Anteil ist gegenüber dem Träger vernachlässigbar).
 * Zeitpunkte später als etwa 1000 Halbwertszeiten werden abgelehnt.
 * Die Reichweitenrechnung bricht nach 100 000 Durchläufen ab (mit Hinweis).
-* Datumsangaben sind lokale Zeiten ohne Zeitzonen-/Sommerzeitkorrektur.
+* Datumsangaben sind Ortszeit des Rechners; Sommerzeitumstellungen werden
+  berücksichtigt, ein Wechsel der Zeitzone zwischen Eingabe und Entnahme nicht.
 * Rechenergebnisse ersetzen keine Aktivitätsmessung.
 
 ---
@@ -560,9 +597,11 @@ $$\frac{A_k}{A_1}\;\to\;r_k=\frac{\lambda_k\,c_{k1}}{\lambda_1\,c_{11}}$$
 
 Für ein Mutter-Tochter-Paar ist das $r = b\,\lambda_2/(\lambda_2-\lambda_1)$
 (transient; für $\lambda_1\ll\lambda_2$ säkular mit $r = b$). Beispiel
-Mo-99/Tc-99m: $r = 0{,}965$. Ist ein Glied langlebiger als die Mutter (Tc-99
+Mo-99/Tc-99m: $r = 0{,}965$. Ist ein Glied mindestens so langlebig wie die Mutter (Tc-99
 hinter Mo-99), gibt es dafür kein Gleichgewicht – es reichert sich an; das
-Programm weist das aus. Als „eingestellt“ gilt das Gleichgewicht, wenn alle
+Programm weist das aus. Gleiche Halbwertszeiten (z. B. Ir-172 → Re-168)
+werden exakt gerechnet (Bateman-Lösung mit Potenzen von $t$ für
+zusammenfallende Zerfallskonstanten), ohne Näherung. Als „eingestellt“ gilt das Gleichgewicht, wenn alle
 Verhältnisse höchstens 1 % vom Grenzwert abweichen; die dafür nötige Zeit ab
 reiner Mutter wird angegeben (`actpart kette -n Mo-99`).
 
@@ -630,6 +669,7 @@ Zeitbereich: Er reicht bis zu den nächsten Zeiten, zu denen die Rechnung den
 Wert $\text{Messwert}\cdot(1\pm u)$ annimmt. Wird ein solcher Wert nie
 erreicht, ist der Bereich nach dieser Seite offen („mindestens …“). Beim
 Verhältnis werden die Unsicherheiten beider Messungen quadratisch addiert.
+Jede Unsicherheit (und die kombinierte) muss zwischen 0 und unter 100 % liegen.
 
 **Annahmen** – sie werden in der Oberfläche per Häkchen abgefragt (ohne
 Bestätigung wird nicht gerechnet) und stehen in jeder Ausgabe:
@@ -651,7 +691,9 @@ Kette, so wie eine chemische Trennung wirkt), als Nuklid (`Th-230; Ra-226`)
 oder als `ab Th-230` (dieses Glied und alle Nachfolger) an. Alle anderen
 Glieder starten im Gleichgewicht: $N_k(0) = r_k\,A_1(0)/\lambda_k$. Glieder
 ohne Gleichgewicht (Tc-99 hinter Mo-99) müssen dabei ausdrücklich als
-abgetrennt genannt werden.
+abgetrennt genannt werden. Stabile Glieder lassen sich nicht als abgetrennt
+angeben (Fehlermeldung), und abgetrennte Glieder gibt es nur beim
+Anfangszustand „Gleichgewicht“.
 
 Ändert sich das gemessene Verhältnis bei diesem Zustand über alle Zeiten um
 weniger als die Messunsicherheit (z. B. U-234/U-238, wenn nur Thorium

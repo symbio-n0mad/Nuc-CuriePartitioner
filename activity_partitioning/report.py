@@ -11,7 +11,7 @@ from .i18n import N_, tr
 import csv
 from typing import Sequence
 
-from .core import PlanResult, Stock
+from .core import REL_TOL, PlanResult, Stock
 from .schedule import format_offset, format_timepoint
 from .units import (
     ACTIVITY_UNITS, fmt_number, format_activity, format_amount, format_duration, format_mass,
@@ -108,6 +108,8 @@ def summary_lines(result: PlanResult, unit: str | None = None) -> list[str]:
     if result.share_unit:
         lines.append(tr("Aktivität je Anteil (Gewicht 1): {activity}", activity=format_activity(result.share_unit, unit)))
     lines.append(tr("Gedeckte Entnahmen: {n_ok} von {n_all}", n_ok=n_ok, n_all=n_all))
+    if not result.withdrawals and result.shortfall_ref > 0:
+        lines.append(tr("Der Vorrat reicht nicht einmal für die erste Entnahme."))
     if result.capped:
         lines.append(tr("Hinweis: Berechnung bei {n_ok} Durchläufen abgebrochen (Obergrenze) – der "
                         "Vorrat reicht noch weiter.", n_ok=n_ok))
@@ -118,7 +120,7 @@ def summary_lines(result: PlanResult, unit: str | None = None) -> list[str]:
         tr("Rest nach letzter Entnahme ({timepoint}): {activity}", timepoint=format_timepoint(t_end, stock.reference), activity=format_activity(rest_end, unit))
     )
     if result.reserve:
-        lines.append(tr("  davon geforderte Reserve: {activity}", activity=format_activity(result.reserve, unit)))
+        lines.extend(_reserve_lines(result, t_end, rest_end, unit))
     if result.remaining_volume is not None:
         lines.append(tr("Restvolumen: {volume}", volume=format_volume(result.remaining_volume)))
     if result.shortfall_ref > 0:
@@ -130,6 +132,29 @@ def summary_lines(result: PlanResult, unit: str | None = None) -> list[str]:
         lines.append(tr("ACHTUNG: Der Vorrat reicht nicht für alle Entnahmen."))
     lines.extend(result.notes)
     return lines
+
+
+def _reserve_lines(result: PlanResult, t_end: float, rest_end: float,
+                   unit: str | None) -> list[str]:
+    """Zeile(n) zur geforderten Reserve, bezogen auf den Zeitpunkt ``t_end`` des Rests.
+
+    Die Reserve :math:`R` gilt zum Zeitpunkt :math:`t_R`; mit dem Rest nach der
+    letzten Entnahme vergleichbar ist :math:`R\\,e^{-\\lambda (t_\\mathrm{end} - t_R)}`.
+    """
+    stock = result.stock
+    t_r = t_end if result.reserve_time is None else result.reserve_time
+    at_end = result.reserve * 2.0 ** (-(t_end - t_r) / stock.nuclide.half_life_s)
+    # Rundungstoleranz bezogen auf den Vorrat (die Reserve kann sehr klein sein)
+    covered = rest_end >= at_end - REL_TOL * stock.activity_at(t_end)
+    if covered:
+        text = tr("  davon geforderte Reserve: {activity}", activity=format_activity(at_end, unit))
+    else:
+        text = tr("  geforderte Reserve: {activity} – nicht gedeckt",
+                  activity=format_activity(at_end, unit))
+    if t_r != t_end:
+        text += tr(" (= {activity} bei {timepoint})", activity=format_activity(result.reserve, unit),
+                   timepoint=format_timepoint(t_r, stock.reference))
+    return [text]
 
 
 def format_table(headers: Sequence[str], rows: Sequence[Sequence[str]]) -> str:
@@ -148,7 +173,7 @@ def format_table(headers: Sequence[str], rows: Sequence[Sequence[str]]) -> str:
 
 
 def write_csv(result: PlanResult, path: str, unit: str = "Bq") -> None:
-    """Schreibt das Ergebnis als CSV-Datei (Semikolon-getrennt, Excel-freundlich).
+    """Schreibt das Ergebnis als CSV-Datei (Format siehe :func:`csv_format`).
 
     Anders als in der Bildschirmtabelle stehen hier reine Zahlen in einer
     festen Einheit, damit sich die Datei direkt weiterverarbeiten lässt.
@@ -187,4 +212,39 @@ def write_csv(result: PlanResult, path: str, unit: str = "Bq") -> None:
                 num(w.mass),
                 "ok" if w.ok else tr("nicht gedeckt"),
                 w.label,
+            ])
+
+
+def write_decay_csv(stock: Stock, points: Sequence[tuple[str, float]], path: str,
+                    unit: str = "Bq") -> None:
+    """Schreibt Zerfallswerte (Befehl ``zerfall``) als CSV-Datei (Format siehe :func:`csv_format`).
+
+    Args:
+        stock: Die Stammlösung.
+        points: Paare ``(Bezeichnung, Zeit in s)``, z. B. ``("2 T½", 2·T½)``
+            oder die eingegebene Zeitangabe.
+        path: Zieldatei.
+        unit: Feste Aktivitätseinheit der Zahlenspalte (Standard Bq).
+    """
+    if unit not in ACTIVITY_UNITS:
+        unit = "Bq"
+    f = ACTIVITY_UNITS[unit]
+    ref = stock.reference
+    delimiter, decimal = csv_format()
+
+    def num(x: float) -> str:
+        return f"{x:.6g}".replace(".", decimal)
+
+    with open(path, "w", newline="", encoding="utf-8-sig") as fh:
+        writer = csv.writer(fh, delimiter=delimiter)
+        writer.writerow([tr("Bezeichnung"), tr("Zeitpunkt"), "t / d", tr("Aktivität / {unit}", unit=unit),
+                         tr("Anteil an A₀ / %")])
+        for label, t in points:
+            activity = stock.activity_at(t)
+            writer.writerow([
+                label,
+                format_timepoint(t, ref) if ref else "",
+                num(t / 86400.0),
+                num(activity / f),
+                num(100 * activity / stock.activity),
             ])

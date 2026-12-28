@@ -165,10 +165,22 @@ class NuclideDialog(tk.Toplevel):
         ttk.Label(form, style="Muted.TLabel", text=tr("g/mol, optional")).grid(
             row=4, column=3, columnspan=2, sticky="w", pady=(4, 0))
         ttk.Label(form, text=tr("Notiz")).grid(row=5, column=0, sticky="w", pady=(4, 0))
-        ttk.Entry(form, textvariable=self.v_note).grid(
-            row=5, column=1, columnspan=4, sticky="we", padx=4, pady=(4, 0))
+        self.e_note = ttk.Entry(form, textvariable=self.v_note)
+        self.e_note.grid(row=5, column=1, columnspan=4, sticky="we", padx=4, pady=(4, 0))
+        self.l_note_hint = ttk.Label(form, style="Muted.TLabel")
+        self.l_note_hint.grid(row=6, column=1, columnspan=4, sticky="w", padx=4)
         form.columnconfigure(4, weight=1)
+        # Notizen gibt es nur für eigene Nuklide: Feld bei zentralen Nukliden sperren.
+        self.v_name.trace_add("write", lambda *_: self._update_note_state())
         return form
+
+    def _update_note_state(self) -> None:
+        """Sperrt das Feld „Notiz“ für Nuklide der zentralen Datenbank."""
+        central = self.app.db.is_central(self.v_name.get().strip()) \
+            if self.v_name.get().strip() else False
+        self.e_note.configure(state="disabled" if central else "normal")
+        self.l_note_hint.configure(
+            text=tr("Notizen lassen sich nur zu eigenen Nukliden speichern.") if central else "")
 
     def _toggle_form(self) -> None:
         if self.v_show_form.get():
@@ -232,7 +244,10 @@ class NuclideDialog(tk.Toplevel):
         else:
             self.v_count.set(tr("{n} Treffer", n=shown))
         children = self.tree.get_children()
-        if children and self.pick:
+        # Beim Auswählen den ersten Treffer vormerken – aber nicht, solange das
+        # Formular offen ist: Die Auswahl füllt das Formular und würde dort
+        # Eingaben überschreiben („Übernehmen“ nimmt ohnehin den ersten Treffer).
+        if children and self.pick and not self.v_show_form.get():
             self.tree.selection_set(children[0])
 
     def _selected(self, _event=None) -> None:
@@ -283,6 +298,11 @@ class NuclideDialog(tk.Toplevel):
         if not name:
             messagebox.showerror(tr("Eingabe prüfen"), tr("Bitte einen Namen angeben (z. B. P-32)."),
                                  parent=self)
+            return
+        if self.v_note.get().strip() and db.is_central(name):
+            messagebox.showerror(tr("Eingabe prüfen"),
+                                 tr("{name} steht in der zentralen Datenbank; Notizen lassen sich "
+                                    "nur zu eigenen Nukliden speichern.", name=name), parent=self)
             return
         try:
             decays = parse_decays(self.v_decays.get())
