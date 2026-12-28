@@ -347,6 +347,14 @@ Wie viel bestellen?
 actpart bedarf -n P-32 --intervall "7 d" --anzahl 6 --je "1 MBq"
 ```
 
+Mit `-V/--volumen` (und ggf. `--spez-aktivitaet`) beschreibt man die Lösung,
+in der die benötigte Aktivität vorliegen soll; die Ausgabe nennt dann
+Konzentration und Pipettiervolumina je Entnahme:
+
+```bash
+actpart bedarf -n P-32 --intervall "7 d" --anzahl 6 --je "1 MBq" -V "500 µL"
+```
+
 Zerfall:
 
 ```bash

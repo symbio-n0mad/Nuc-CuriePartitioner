@@ -382,3 +382,21 @@ def test_plot_inverse_marks_measurement_once():
     diamonds = [line for line in fig.axes[0].lines
                 if line.get_marker() == "D" and len(line.get_xdata()) == 1]
     assert len(diamonds) == 1
+
+
+def test_bedarf_with_volume_gives_pipetting_volumes(capsys):
+    # bedarf --volumen: Pipettiervolumina und Konzentration der benötigten Lösung
+    assert cli(["--lang", "de", "bedarf", "-n", "P-32", "--intervall", "7 d", "--anzahl", "3",
+                "--je", "1 MBq", "-V", "500 µL"]) == 0
+    out = capsys.readouterr().out
+    assert "Volumen V₀:        500 µL" in out
+    assert "µL" in out.split("Status", 1)[1]          # Pipettiervolumen je Entnahme
+    assert "Restvolumen" in out
+
+
+def test_bedarf_with_specific_activity_is_carrier_added(capsys):
+    assert cli(["--lang", "de", "bedarf", "-n", "P-32", "--intervall", "7 d", "--anzahl", "2",
+                "--je", "1 MBq", "-V", "500 µL", "--spez-aktivitaet", "10 GBq/mmol"]) == 0
+    out = capsys.readouterr().out
+    assert "geträgert, spez. Aktivität 10 GBq/mmol" in out
+    assert "Standardatomgewicht" in out               # Molmasse des Elements, nicht des Nuklids

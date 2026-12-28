@@ -474,6 +474,7 @@
  "Volumen / µL": "Volume / µL",
  "Volumen V₀:        {volume}  (c = {activity}/mL)": "Volume V₀:         {volume}  (c = {activity}/mL)",
  "Volumen der Stammlösung, z. B. '250 µL' (Pflicht bei Konzentrationsangaben; ermöglicht Pipettiervolumina)": "volume of the stock solution, e.g. '250 µL' (required for concentrations; enables pipetting volumes)",
+ "Volumen, in dem die benötigte Aktivität vorliegen soll, z. B. '250 µL' (ermöglicht Pipettiervolumina und Konzentration)": "Volume in which the required activity is to be supplied, e.g. '250 µL' (enables pipetting volumes and concentration)",
  "Vorrat (mit Entnahmen)": "Stock (with withdrawals)",
  "Vorrat gleichmäßig auf Zeitpunkte verteilen": "split the stock equally over time points",
  "Vorrat nachher": "Stock after",

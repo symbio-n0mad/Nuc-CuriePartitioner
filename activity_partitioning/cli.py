@@ -76,9 +76,15 @@ def _stock_options(amount_required: bool = True) -> argparse.ArgumentParser:
         add(g, "-V", "--volumen",
                        help=tr("Volumen der Stammlösung, z. B. '250 µL' (Pflicht bei Konzentrationsangaben; "
                                "ermöglicht Pipettiervolumina)"))
-        add(g, "--spez-aktivitaet", metavar=tr("A_SPEZ"),
-                       help=tr("spezifische Aktivität bei geträgertem Material, z. B. '1,85 TBq/mmol' "
-                               "oder '10 GBq/mg'. Ohne Angabe: trägerfrei"))
+    else:
+        # bedarf: Die Menge ist das Ergebnis; Volumen und Träger beschreiben die
+        # Lösung, die bestellt bzw. angesetzt wird.
+        add(g, "-V", "--volumen",
+                       help=tr("Volumen, in dem die benötigte Aktivität vorliegen soll, z. B. "
+                               "'250 µL' (ermöglicht Pipettiervolumina und Konzentration)"))
+    add(g, "--spez-aktivitaet", metavar=tr("A_SPEZ"),
+                   help=tr("spezifische Aktivität bei geträgertem Material, z. B. '1,85 TBq/mmol' "
+                           "oder '10 GBq/mg'. Ohne Angabe: trägerfrei"))
     add(g, "--molmasse", metavar="M",
         help=tr("Molmasse für Massenangaben, z. B. '238,05 g/mol'. Standard: trägerfrei die "
                 "Atommasse des Nuklids, geträgert das Atomgewicht des Elements (beides aus "
@@ -413,8 +419,14 @@ def cmd_bedarf(args) -> int:
     when = f" ({format_timepoint(0, reference)})" if reference else ""
     print(tr("Benötigte Aktivität {name} zum Referenzzeitpunkt{when}: {activity}  (= "
              "{activity2})\n", name=nuclide.name, when=when, activity=format_activity(need, args.einheit), activity2=format_activity(need, 'Ci*')))
-    molar_mass, args.molar_mass_note = _molar_mass(args, carrier_free=True)
-    stock = Stock(nuclide, need, reference=reference, molar_mass=molar_mass)
+    molar_mass, args.molar_mass_note = _molar_mass(args, carrier_free=not args.spez_aktivitaet)
+    volume = parse_volume(args.volumen) if args.volumen else None
+    stock = Stock(
+        nuclide, need, volume=volume,
+        specific_activity=(parse_specific_activity(args.spez_aktivitaet, molar_mass)
+                           if args.spez_aktivitaet else None),
+        reference=reference, molar_mass=molar_mass,
+    )
     result = solve_plan(stock, requests, reserve)
     _emit(result, args)
     return 0 if result.feasible else 1
