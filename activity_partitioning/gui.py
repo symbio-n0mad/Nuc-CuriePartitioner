@@ -28,7 +28,7 @@ from tkinter import filedialog, messagebox, ttk
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
 from matplotlib.figure import Figure
 
-from . import __version__, theme
+from . import __version__, folders, theme
 from .core import (
     MAX_RUNS, PlanError, PlanResult, Request, Stock, max_runs, required_activity, solve_plan,
     time_to_activity,
@@ -1260,9 +1260,11 @@ class App(tk.Tk):
             return self.error(tr("Es gibt noch keine Ergebnistabelle zum Exportieren."))
         path = filedialog.asksaveasfilename(
             defaultextension=".csv", filetypes=[(tr("CSV-Datei"), "*.csv")],
+            initialdir=folders.start("table"),
             initialfile=f"plan_{self.result.stock.nuclide.name}.csv")
         if not path:
             return
+        folders.remember("table", path)
         try:
             write_csv(self.result, path, csv_unit(self.v_unit.get(), self.result.stock.activity))
         except OSError as exc:
@@ -1276,9 +1278,11 @@ class App(tk.Tk):
         path = filedialog.asksaveasfilename(
             defaultextension=".png",
             filetypes=[(tr("PNG-Bild"), "*.png"), ("PDF", "*.pdf"), ("SVG", "*.svg")],
+            initialdir=folders.start("image"),
             initialfile=f"plan_{self.result.stock.nuclide.name}.png")
         if not path:
             return
+        folders.remember("image", path)
         try:
             # Gespeichert wird immer hell (druckfreundlich), auch im Dunkelmodus.
             with light_colors():

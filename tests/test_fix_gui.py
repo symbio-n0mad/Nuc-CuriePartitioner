@@ -435,3 +435,28 @@ def test_unexpected_error_is_shown(app, dialogs, capsys):
     app.update()
     assert any("Absicht" in text for text in dialogs)
     assert "RuntimeError" in capsys.readouterr().err
+
+
+def test_folder_per_task_survives_a_restart(tmp_path):
+    """Tabelle und Bild merken sich getrennte Ordner; ein fehlender führt zum Elternordner."""
+    from pathlib import Path
+
+    from activity_partitioning import folders
+
+    tables, images = tmp_path / "a" / "tabellen", tmp_path / "bilder"
+    tables.mkdir(parents=True)
+    images.mkdir()
+    assert folders.start("table") == str(Path.home())
+    i18n.save_language("en")
+    folders.remember("table", tables / "plan.csv")
+    folders.remember("image", images / "plan.png")
+    assert (folders.start("table"), folders.start("image")) == (str(tables), str(images))
+    tables.rmdir()
+    assert folders.start("table") == str(tmp_path / "a")
+    settings = json.loads(i18n.settings_path().read_text(encoding="utf-8"))
+    assert settings["language"] == "en"                       # die übrigen Einstellungen bleiben
+
+    i18n.settings_path().write_text("{kaputt", encoding="utf-8")
+    folders.remember("table", images / "x.csv")               # beschädigte Datei bleibt unangetastet
+    assert i18n.settings_path().read_text(encoding="utf-8") == "{kaputt"
+    assert folders.start("table") == str(Path.home())

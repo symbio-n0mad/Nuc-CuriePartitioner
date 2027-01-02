@@ -163,3 +163,14 @@ def test_gui_smoke():
         app.update()
     finally:
         app.destroy()
+
+
+def test_ctrl_c_ends_with_a_short_message(monkeypatch, capsys):
+    from activity_partitioning import cli
+
+    def interrupted(_args):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli, "cmd_zerfall", interrupted)
+    assert cli.main(["zerfall", "-n", "P-32", "-m", "37 MBq", "--nach", "1 d"]) == 130
+    assert capsys.readouterr().err.strip() == "Abgebrochen."

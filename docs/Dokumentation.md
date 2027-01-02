@@ -372,7 +372,7 @@ Exit-Codes: `0` in Ordnung, `1` Plan nicht vollständig gedeckt (`plan`,
 `aufteilen`, `bedarf`; bei `reichweite`: nicht einmal der erste Durchlauf),
 `2` Eingabefehler (auch: Ausgabedatei vorhanden, ohne `--erzwingen`; unbekanntes
 Diagrammformat) und unerwartete Fehler (mit Meldung; Traceback nur mit
-gesetzter Umgebungsvariable `ACTPART_DEBUG`).
+gesetzter Umgebungsvariable `ACTPART_DEBUG`), `130` mit Strg+C abgebrochen.
 
 ---
 

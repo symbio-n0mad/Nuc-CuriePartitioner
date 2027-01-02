@@ -34,7 +34,7 @@ from .chains import (
     DecayChain, age_from_initial, age_from_ratio, build_initial, members_in_equilibrium,
     parse_separated, separated_assumption,
 )
-from . import theme
+from . import folders, theme
 from .cli_chains import parse_molar_masses
 from .gui_widgets import NuclidePicker, csv_unit
 from .nuclides import canonical_name
@@ -697,9 +697,11 @@ class ChainPanel(ttk.Frame):
                                      "berechnen“."))
         path = filedialog.asksaveasfilename(
             defaultextension=".csv", filetypes=[(tr("CSV-Datei"), "*.csv")],
+            initialdir=folders.start("table"),
             initialfile=f"kette_{self.last['solution'].chain.head}.csv")
         if not path:
             return
+        folders.remember("table", path)
         solution = self.last["solution"]
         try:
             write_forward_csv(solution, self.last["times"], path, self.last["reference"],
@@ -715,9 +717,11 @@ class ChainPanel(ttk.Frame):
         path = filedialog.asksaveasfilename(
             defaultextension=".png",
             filetypes=[(tr("PNG-Bild"), "*.png"), ("PDF", "*.pdf"), ("SVG", "*.svg")],
+            initialdir=folders.start("image"),
             initialfile=f"kette_{self._last_chain().head}.png")
         if not path:
             return
+        folders.remember("image", path)
         try:
             # Gespeichert wird immer hell (druckfreundlich), auch im Dunkelmodus.
             with light_colors():

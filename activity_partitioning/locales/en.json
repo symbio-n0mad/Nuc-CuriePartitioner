@@ -469,6 +469,7 @@
  "Unbekannte Zeiteinheit '{unit}' bei {name}.": "Unknown time unit '{unit}' for {name}.",
  "Unbekannte Zeiteinheit '{unit}' in '{text}'.": "Unknown time unit '{unit}' in '{text}'.",
  "Unbekannter Anfangszustand '{state}'.": "Unknown initial state '{state}' (possible: parent-only, equilibrium).",
+ "Abgebrochen.": "Cancelled.",
  "Unerwarteter Fehler ({kind}): {exc}": "Unexpected error ({kind}): {exc}",
  "Unerwarteter Programmfehler": "Unexpected program error",
  "Unerwarteter Programmfehler: {error}": "Unexpected program error: {error}",

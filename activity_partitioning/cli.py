@@ -583,6 +583,9 @@ def main(argv: list[str] | None = None) -> int:
         if getattr(args, "plot", None):
             args.plot = _plot_target(args.plot)
         return args.func(args)
+    except KeyboardInterrupt:       # Strg+C: kurze Meldung, üblicher Exit-Code 128 + SIGINT
+        print("\n" + tr("Abgebrochen."), file=sys.stderr)
+        return 130
     except (UnitError, PlanError, ChainError, NuclideDBError, KeyError) as exc:
         # KeyError: unbekanntes Nuklid (NuclideDB.get) – die Meldung steht in args[0]
         message = exc.args[0] if isinstance(exc, KeyError) and exc.args else str(exc)
