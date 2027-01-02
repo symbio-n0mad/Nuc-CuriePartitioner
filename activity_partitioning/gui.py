@@ -19,7 +19,9 @@ from __future__ import annotations
 
 from .i18n import LANGUAGES, N_, get_language, save_language, set_language, tr
 
+import sys
 import tkinter as tk
+import traceback
 from datetime import datetime
 from tkinter import filedialog, messagebox, ttk
 
@@ -63,6 +65,10 @@ VOLUME_CHOICES = ["µL", "mL", "L"]
 SPEC_CHOICES = ["GBq/mmol", "TBq/mmol", "MBq/mmol", "Ci/mmol", "mCi/mmol", "Bq/mol",
                 "GBq/mg", "MBq/mg", "MBq/µg", "Ci/g", "mCi/mg"]
 DISPLAY_UNITS = ["Bq*", "Ci*", "Bq", "kBq", "MBq", "GBq", "µCi", "mCi", "Ci"]
+
+#: Variablen, die nur anzeigen oder Einstellungen sind: keine Eingaben, die verloren gehen könnten.
+NO_INPUT = {"status", "v_theme", "v_language", "v_nuclide_info", "v_molar_hint", "v_stock_info",
+            "v_dec_result", "v_daughter_info", "v_unit", "v_log", "v_log_time", "v_annotate"}
 
 #: Höchstzahl der Zeitpunkte, die „Serie hinzufügen“ auf einmal erzeugt.
 SERIES_MAX = 500
@@ -311,6 +317,8 @@ class App(tk.Tk):
         # Einträge, die andere Programme in die gemeinsame Ergänzungsdatenbank
         # schreiben, beim Aktivieren des Fensters übernehmen.
         self.bind("<FocusIn>", self._on_focus, add="+")
+        self._start_inputs = self._inputs()
+        self._showing_error = False
         if migrated:
             self.set_status(migrated.splitlines()[0])
             if not self.quiet:
@@ -1328,20 +1336,56 @@ class App(tk.Tk):
         except (tk.TclError, OSError):
             pass
 
+    def report_callback_exception(self, exc, val, tb) -> None:
+        """Zeigt unerwartete Programmfehler an (tkinter schreibt sie sonst nur ins Terminal)."""
+        details = "".join(traceback.format_exception(exc, val, tb))
+        if sys.stderr is not None:    # ohne Konsole (Windows) gibt es keine Fehlerausgabe
+            print(details, file=sys.stderr, end="")
+        if not issubclass(exc, Exception):
+            return                    # Strg+C und reguläres Beenden
+        self.set_status(tr("Unerwarteter Programmfehler: {error}", error=_message(val) or exc.__name__),
+                        warn=True)
+        if self.quiet or self._showing_error:
+            return                    # ein Fehler im Zeichnen soll nicht endlos Fenster öffnen
+        self._showing_error = True
+        try:
+            messagebox.showerror(
+                tr("Unerwarteter Programmfehler"),
+                tr("Im Programm ist ein unerwarteter Fehler aufgetreten. Die letzte Aktion wurde "
+                   "vielleicht nicht vollständig ausgeführt."),
+                detail=details[-1500:], parent=self)
+        finally:
+            self._showing_error = False
+
+    def _inputs(self) -> dict:
+        """Alle Eingaben des Fensters, zum Vergleich mit dem Stand beim Start."""
+        found = {(part, name): var.get()
+                 for part, owner in (("main", self), ("chains", self.chain_panel))
+                 for name, var in vars(owner).items()
+                 if isinstance(var, tk.Variable) and name not in NO_INPUT}
+        found["plan"] = [dict(row) for row in self.plan_rows]
+        return found
+
+    def _may_rebuild(self, title: str, question: str) -> bool:
+        """Fragt vor dem Neuaufbau des Fensters, wenn dabei eigene Eingaben verloren gingen."""
+        if self.quiet or self._inputs() == self._start_inputs:
+            return True
+        return messagebox.askokcancel(title, question, parent=self)
+
     def switch_language(self, lang: str) -> None:
         """Wechselt die Sprache: speichert sie und baut das Fenster neu auf.
 
         Eingaben und Ergebnisse gehen dabei verloren; deshalb wird vorher
-        gefragt, falls schon etwas berechnet wurde.
+        gefragt, falls etwas eingegeben wurde.
         """
         old = get_language()
         if lang == old:
             return
         set_language(lang)            # Rückfrage schon in der neuen Sprache
-        if self.result is not None and not self.quiet and not messagebox.askokcancel(
+        if not self._may_rebuild(
                 "Sprache / Language",
                 tr("Das Fenster wird in der neuen Sprache neu aufgebaut; Eingaben und Ergebnisse "
-                   "gehen dabei verloren. Fortfahren?"), parent=self):
+                   "gehen dabei verloren. Fortfahren?")):
             set_language(old)
             self.v_language.set(old)
             return
@@ -1407,7 +1451,8 @@ class App(tk.Tk):
     def choose_database(self, automatic: bool = False) -> None:
         """Einstellung „Nukliddatenbank“: Ordner wählen bzw. automatisch finden.
 
-        Das Fenster wird danach mit der neuen Datenbank neu aufgebaut.
+        Das Fenster wird danach mit der neuen Datenbank neu aufgebaut; Eingaben gehen dabei
+        verloren, deshalb wird vorher gefragt.
         """
         if automatic:
             path = None
@@ -1421,6 +1466,11 @@ class App(tk.Tk):
                 open_nucdb(path, overlay=False)
             except NuclideDBError as exc:
                 return self.error(exc)
+        if not self._may_rebuild(
+                tr("Nukliddatenbank"),
+                tr("Das Fenster wird mit der gewählten Nukliddatenbank neu aufgebaut; Eingaben und "
+                   "Ergebnisse gehen dabei verloren. Fortfahren?")):
+            return
         try:
             set_database_path(path)
         except OSError as exc:

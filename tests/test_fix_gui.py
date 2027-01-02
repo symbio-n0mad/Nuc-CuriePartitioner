@@ -380,3 +380,58 @@ def test_note_field_locked_for_central_nuclides(app):
         assert str(dialog.e_note.cget("state")) == "normal"
     finally:
         dialog.destroy()
+
+
+# --------------------------------------------------------------------------
+# Neuaufbau des Fensters und unerwartete Fehler
+# --------------------------------------------------------------------------
+
+@pytest.fixture
+def dialogs(app, monkeypatch):
+    """Dialoge nicht anzeigen, sondern merken; Rückfragen werden abgelehnt."""
+    from activity_partitioning import gui
+    shown = []
+    monkeypatch.setattr(gui.messagebox, "askokcancel",
+                        lambda title, text, **_kw: shown.append(text) and False)
+    monkeypatch.setattr(gui.messagebox, "showerror",
+                        lambda title, text, **kw: shown.append(text + kw.get("detail", "")))
+    monkeypatch.setattr(app, "destroy", lambda: shown.append("zu"))
+    yield shown
+    monkeypatch.undo()
+
+
+def test_database_change_asks_when_inputs_would_be_lost(app, dialogs, monkeypatch):
+    from activity_partitioning import gui
+    chosen = []
+    monkeypatch.setattr(gui, "set_database_path", chosen.append)
+    app.compute_plan()
+    app.compute_decay_at()
+    app.quiet = False
+    app.v_amount.set("123")
+    app.choose_database(automatic=True)
+    assert len(dialogs) == 1 and "verloren" in dialogs[0]
+    assert not chosen and not app.restart_requested
+
+
+def test_language_change_asks_only_with_own_inputs(app, dialogs, monkeypatch):
+    from activity_partitioning import gui
+    monkeypatch.setattr(gui, "save_language", lambda _lang: None)
+    app.compute_plan()
+    app.quiet = False
+    app.chain_panel.v_times.set("1 h")
+    app.switch_language("en")
+    assert len(dialogs) == 1 and app.restart_language is None and i18n.get_language() == "de"
+    app.chain_panel.v_times.set("6 h; 24 h; 3 d")      # wie beim Start: nichts zu verlieren
+    app.switch_language("en")
+    assert dialogs[1:] == ["zu"] and app.restart_language == "en"
+
+
+def test_unexpected_error_is_shown(app, dialogs, capsys):
+    def fail():
+        raise RuntimeError("Absicht")
+
+    app.quiet = False
+    app.after(0, fail)
+    app.update()
+    assert any("Absicht" in text for text in dialogs)
+    assert "RuntimeError" in capsys.readouterr().err
