@@ -135,5 +135,5 @@ F1) is available in both languages.
 The program does not replace a measurement. Splitting uses the decay law
 of a single nuclide without pipetting or adsorption losses; the decay chains
 assume a closed system and state their assumptions with every result.
-Nuclear data: NucDB (CC BY 4.0), based on DDEP (LNHB), ENSDF (IAEA
-LiveChart), NUBASE2020 and AME2020. Program: GPL-3.0-or-later (see `LICENSE`).
+Nuclear data: NucDB, based on ENSDF (IAEA LiveChart of Nuclides),
+NUBASE2020, AME2020 and ENDF/B-VIII.1 (NNDC). Program: GPL-3.0-or-later (see `LICENSE`).

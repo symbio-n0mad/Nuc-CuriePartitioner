@@ -144,5 +144,5 @@ Zerfallsgesetz eines einzelnen Nuklids ohne Pipettier- oder
 Adsorptionsverluste; die Zerfallsketten setzen ein geschlossenes System
 voraus und geben ihre Annahmen bei jedem Ergebnis mit aus.
 
-Nukliddaten: NucDB (CC BY 4.0), nach DDEP (LNHB), ENSDF (IAEA LiveChart),
-NUBASE2020 und AME2020. Programm: GPL-3.0-or-later (siehe `LICENSE`).
+Nukliddaten: NucDB, nach ENSDF (IAEA LiveChart of Nuclides), NUBASE2020,
+AME2020 und ENDF/B-VIII.1 (NNDC). Programm: GPL-3.0-or-later (siehe `LICENSE`).

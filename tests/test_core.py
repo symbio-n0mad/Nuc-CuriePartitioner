@@ -178,7 +178,7 @@ def test_invalid_inputs():
 def test_database_from_nucdb():
     db = NuclideDB(overlay=False)
     assert db.get("p32").name == "P-32"
-    assert db.get("32P").half_life_s == pytest.approx(14.273 * DAY, rel=1e-4)   # DDEP
+    assert db.get("32P").half_life_s == pytest.approx(14.269 * DAY, rel=1e-4)   # NUBASE2020
     assert db.get("tc99m").name == "Tc-99m"
     assert db.get("S-35").decay_constant == pytest.approx(math.log(2) / db.get("S-35").half_life_s)
     assert db.get("Pb-206").stable

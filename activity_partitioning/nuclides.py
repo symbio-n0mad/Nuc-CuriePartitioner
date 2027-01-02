@@ -2,8 +2,8 @@
 
 Halbwertszeiten und Zerfallswege kommen aus **NucDB** (Paket ``nucdb``,
 Spezifikation 1.1): rund 4500 Nuklide aus NUBASE2020/AME2020 mit
-Zerfallsdaten aus DDEP (wo evaluiert) bzw. ENSDF.  Dieses Modul übersetzt
-NucDB in die einfache Darstellung, mit der der Rechenkern arbeitet
+Zerfallsdaten aus ENSDF (ohne DDEP-Werte, die nicht verteilt werden dürfen).
+Dieses Modul übersetzt NucDB in die einfache Darstellung, mit der der Rechenkern arbeitet
 (:class:`Nuclide`), und kapselt das Lesen und Schreiben
 (:class:`NuclideDB`).
 
@@ -98,9 +98,9 @@ FAVORITES = (
     "U-238", "Np-237", "Pu-241", "Am-241",
 )
 
-#: Quellennennung für „Über …“, Hilfe und Kommandozeile (CC BY 4.0 verlangt sie).
-ATTRIBUTION = N_("Nukliddaten: NucDB (CC BY 4.0), nach DDEP (LNHB), ENSDF (IAEA LiveChart), "
-                 "NUBASE2020 und AME2020.")
+#: Quellennennung für „Über …“, Hilfe und Kommandozeile (Pflicht, Wortlaut NUCDB-INTEGRATION 1.4).
+ATTRIBUTION = N_("Nukliddaten: NucDB, nach ENSDF (IAEA LiveChart of Nuclides), NUBASE2020, AME2020 und "
+                 "ENDF/B-VIII.1 (NNDC).")
 
 
 class NuclideDBError(ValueError):
@@ -152,7 +152,7 @@ class Nuclide:
         note: Zerfallsarten bzw. Freitext.
         decays: Zerfallswege als Paare ``(Tochter, effektiver Anteil)``.
         user: ``True`` für einen eigenen Eintrag aus der Ergänzungsdatenbank.
-        source: Quelle der Halbwertszeit (z. B. ``"DDEP"``).
+        source: Quelle der Halbwertszeit (z. B. ``"NUBASE2020"``).
         molar_mass: Molmasse des reinen Nuklids in g/mol (aus der Atommasse
             in NucDB, AME2020 bzw. NUBASE2020); ``None``, wenn unbekannt
             (meist bei eigenen Nukliden).

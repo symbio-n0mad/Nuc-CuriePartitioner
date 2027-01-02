@@ -30,7 +30,7 @@ def test_effective_branching_and_isomer_feeding():
     assert mo["Tc-99"] == pytest.approx(0.1222, abs=1e-4)
     assert sum(mo.values()) == pytest.approx(1.0, abs=1e-6)
     assert dict(db.get("Cs-137").decays)["Ba-137m"] == pytest.approx(0.947, abs=1e-3)
-    assert db.get("P-32").source == "DDEP"
+    assert db.get("P-32").source == "NUBASE2020"
 
 
 def test_year_definition_from_nucdb():
@@ -151,7 +151,7 @@ def test_database_setting(tmp_path):
 def test_describe_names_sources():
     lines = NuclideDB(overlay=False).describe()
     text = "\n".join(lines)
-    assert "CC BY 4.0" in text and "DDEP" in text and "NUBASE2020" in text
+    assert "ENSDF" in text and "NUBASE2020" in text and "DDEP" not in text
     assert any("Datenstand" in line for line in lines)
 
 

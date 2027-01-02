@@ -400,7 +400,7 @@
  "Nuklid suchen, in der Liste anklicken und „Übernehmen“ – oder doppelklicken. Ohne Suchtext stehen hier die gebräuchlichen Labornuklide.": "Search for a nuclide, click it in the list and “Use” – or double-click it. Without search text, the list shows common lab nuclides.",
  "Nuklid, z. B. P-32 oder S-35": "nuclide, e.g. P-32 or S-35",
  "Nuklid:            {name}  (T½ = {duration}, λ = {decay_constant:.4e} 1/s)": "Nuclide:           {name}  (T½ = {duration}, λ = {decay_constant:.4e} 1/s)",
- "Nukliddaten: NucDB (CC BY 4.0), nach DDEP (LNHB), ENSDF (IAEA LiveChart), NUBASE2020 und AME2020.": "Nuclear data: NucDB (CC BY 4.0), based on DDEP (LNHB), ENSDF (IAEA LiveChart), NUBASE2020 and AME2020.",
+ "Nukliddaten: NucDB, nach ENSDF (IAEA LiveChart of Nuclides), NUBASE2020, AME2020 und ENDF/B-VIII.1 (NNDC).": "Nuclear data: NucDB, based on ENSDF (IAEA LiveChart of Nuclides), NUBASE2020, AME2020 and ENDF/B-VIII.1 (NNDC).",
  "Nukliddatenbank": "Nuclide database",
  "Nukliddatenbank anzeigen": "show the nuclide database",
  "Nukliddatenbank automatisch finden": "Find nuclide database automatically",

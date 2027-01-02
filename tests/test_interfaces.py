@@ -78,15 +78,15 @@ def test_cli_commands(capsys, tmp_path):
     assert cli(["nuklide"]) == 0
     assert "P-32" in capsys.readouterr().out
 
-    # P-32: T½ = 14,273 d (DDEP, NucDB)
-    assert cli(["zerfall", "-n", "P-32", "-m", "37 MBq", "--nach", "14,273 d", "--bis", "1 MBq"]) == 0
+    # P-32: T½ = 14,269 d (NUBASE2020, NucDB)
+    assert cli(["zerfall", "-n", "P-32", "-m", "37 MBq", "--nach", "14,269 d", "--bis", "1 MBq"]) == 0
     assert "18,5 MBq" in capsys.readouterr().out
 
     png, csv = tmp_path / "plan.png", tmp_path / "plan.csv"
     assert cli(["aufteilen", "-n", "P-32", "-m", "37 MBq", "-V", "100 µL", "--intervall", "7 d",
                 "--anzahl", "4", "--plot", str(png), "--csv", str(csv)]) == 0
     out = capsys.readouterr().out
-    assert "5,174 MBq" in out and "38,77 µL" in out
+    assert "5,173 MBq" in out and "38,78 µL" in out
     assert png.stat().st_size > 10_000
     assert csv.read_text(encoding="utf-8-sig").count("\n") == 5
 

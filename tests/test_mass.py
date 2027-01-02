@@ -121,7 +121,7 @@ def test_practically_stable_end(db):
 def test_cli_masses(capsys, tmp_path):
     assert cli(["zerfall", "-n", "U-238", "-m", "1 g", "--nach", "1 a"]) == 0
     out = capsys.readouterr().out
-    assert "Molmasse M = 238,0508 g/mol" in out and "12,44 kBq" in out
+    assert "Molmasse M = 238,0508 g/mol" in out and "12,45 kBq" in out
     assert cli(["zerfall", "-n", "U-238", "-m", "1 g", "--molmasse", "238"]) == 0
     assert "238 g/mol" in capsys.readouterr().out
     assert cli(["aufteilen", "-n", "P-32", "-m", "50 µg", "--spez-aktivitaet", "10 GBq/mg",

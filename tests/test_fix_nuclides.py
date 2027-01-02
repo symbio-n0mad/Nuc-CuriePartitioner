@@ -69,8 +69,8 @@ def test_decay_mode_from_z_and_a():
 
 def test_read_back_is_verified_and_rolled_back(db, monkeypatch):
     """Liefert NucDB nach dem Schreiben andere Anteile, wird nichts davon behalten."""
-    # ohne Zerfallsart verrechnet NucDB die Zweige gegeneinander (alter Fehler)
-    monkeypatch.setattr(nuclides, "decay_mode", lambda parent, daughter: None)
+    # NucDB liest seit 1.8 alle eigenen Zweige richtig; die Abweichung wird deshalb vorgetäuscht.
+    monkeypatch.setattr(nuclides, "_same_decays", lambda stored, expected: False)
     before = db.get("Mo-99").decays
     with pytest.raises(NuclideDBError, match="nicht gespeichert"):
         db.save_user_nuclide("Mo-99", half_life=None,

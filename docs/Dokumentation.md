@@ -398,7 +398,7 @@ Entnahmen werden nur die erste und letzte beschriftet.
 Halbwertszeiten und Zerfallswege kommen aus **NucDB**, der gemeinsamen
 Nukliddatenbank aller Labortools (Paket `nucdb`, Spezifikation 1.1, Projekt
 `nc-database-editor`). Sie enthält alle 4454 Nuklide aus NUBASE2020/AME2020;
-Zerfallsdaten stammen aus DDEP (wo evaluiert) bzw. ENSDF. Das Programm hat
+Zerfallsdaten stammen aus ENSDF. Das Programm hat
 seit Version 2.0 **keine eigene Datenbankdatei** mehr. Benötigt wird NucDB
 ≥ 1.4 (Molmassen); mit einer älteren Version bricht das Programm mit einer
 klaren Meldung ab.
@@ -407,7 +407,7 @@ klaren Meldung ab.
   Teilzweige zählen nicht doppelt, und Zweige in ein Tochter-Isomer sind
   bereits aufgeteilt (Mo-99 → Tc-99m 0,878 / Tc-99 0,122; Cs-137 → Ba-137m
   0,947).
-* **Jahr** = 365,2422 d (tropisches Jahr, wie NUBASE2020 und DDEP). Die
+* **Jahr** = 365,2422 d (tropisches Jahr, wie NUBASE2020). Die
   Zeiteinheiten kommen aus `nucdb.units`, damit alle Tools gleich rechnen.
 * **Auswahl:** In GUI-Auswahlfeldern stehen ohne Eingabe die gebräuchlichen
   Labornuklide; Tippen filtert unter allen 2683 radioaktiven Nukliden mit
@@ -473,9 +473,10 @@ Nuklide daraus, die NucDB **nicht** kennt, in die Ergänzungsdatenbank
 
 ### Quellennennung
 
-Die Daten stehen unter CC BY 4.0: *Nukliddaten: NucDB (CC BY 4.0), nach DDEP
-(LNHB), ENSDF (IAEA LiveChart), NUBASE2020 und AME2020.* Die Quelle der
-einzelnen Halbwertszeit (z. B. DDEP) steht in der GUI unter dem Nuklid und in
+*Nukliddaten: NucDB, nach ENSDF (IAEA LiveChart of Nuclides), NUBASE2020,
+AME2020 und ENDF/B-VIII.1 (NNDC).* Jede Quelle hat eigene Bedingungen
+(`DATA-LICENSE.md` von NucDB). Die Quelle der
+einzelnen Halbwertszeit (z. B. NUBASE2020) steht in der GUI unter dem Nuklid und in
 `actpart nuklide`.
 
 ---

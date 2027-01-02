@@ -27,7 +27,7 @@
 #     Neu bauen: .venv/bin/python build.py  (baut vorher auch die HTML-Doku)
 #
 # WARUM die venv:  Das Programm braucht numpy, matplotlib und die Nuklid-
-#   datenbank "nucdb" (pyproject: von GitHub, Tag v1.4.0). In dieser venv ist
+#   datenbank "nucdb" (pyproject: von GitHub, Tag v1.9.0). In dieser venv ist
 #   nucdb "editable" aus ../nc-database-editor installiert – Änderungen dort
 #   wirken hier sofort. Ohne diese venv startet das Programm nicht.
 set -euo pipefail
